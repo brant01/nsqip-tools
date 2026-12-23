@@ -160,10 +160,10 @@ class TestQueryErrorHandling:
     def test_empty_dataset(self, tmp_path):
         """Test handling of empty datasets."""
         # Create empty parquet file
-        df = pl.DataFrame({
-            "CASEID": [],
-            "CPT": [],
-            "ALL_CPT_CODES": []
+        df = pl.DataFrame(schema={
+            "CASEID": pl.String,
+            "CPT": pl.String,
+            "ALL_CPT_CODES": pl.List(pl.String),
         })
 
         parquet_file = tmp_path / "empty.parquet"
