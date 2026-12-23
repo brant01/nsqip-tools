@@ -8,6 +8,7 @@ Functions automatically detect dataset type and preserve DataFrame/LazyFrame typ
 """
 
 import logging
+import warnings
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -17,6 +18,27 @@ logger = logging.getLogger(__name__)
 
 # Type variable to preserve DataFrame or LazyFrame type
 FrameType = TypeVar("FrameType", pl.DataFrame, pl.LazyFrame)
+
+RENAL_COLUMNS: tuple[str, ...] = ("RENAINSF", "OPRENAFL")
+
+# Occurrence fields in the ACS "serious complication" composite (return to the
+# OR is handled separately because it is coded Yes/No).
+SERIOUS_COMPLICATION_COLUMNS: tuple[str, ...] = (
+    "CDARREST",
+    "CDMI",
+    "OUPNEUMO",
+    *RENAL_COLUMNS,
+    "PULEMBOL",
+    "OTHDVT",
+    "OTHVT",  # pediatric name for venous thrombosis
+    "WNDINFD",
+    "ORGSPCSSI",
+    "OTHSYSEP",
+    "OTHSESHOCK",
+    "REINTUB",
+    "URNINFEC",
+    "DEHIS",
+)
 
 
 def _get_columns(df: pl.DataFrame | pl.LazyFrame) -> list[str]:
@@ -86,69 +108,104 @@ def calculate_composite_ssi(
     if not ssi_cols:
         raise ValueError(f"No SSI columns found. Expected: {ssi_vars}")
 
-    ssi_exprs = [(pl.col(col) != "No Complication").cast(pl.Int8) for col in ssi_cols]
+    return df.with_columns(
+        _any_positive(ssi_cols, "No Complication").cast(pl.Int8).alias("ANY_SSI")
+    )
 
-    any_ssi_expr = pl.max_horizontal(ssi_exprs).fill_null(0).alias("ANY_SSI")
 
-    return df.with_columns(any_ssi_expr)
+def _any_positive(columns: list[str], negative: str) -> pl.Expr:
+    """True if any column holds something other than ``negative``.
+
+    Missing values count as "not positive". Occurrences are matched on "not negative" because NSQIP has reworded several
+    positive labels between years.
+    """
+    return pl.any_horizontal(
+        [(pl.col(c) != negative).fill_null(False) for c in columns]
+    )
+
+
+def _warn_if_renal_definition_changes(df: pl.DataFrame | pl.LazyFrame) -> None:
+    """Warn when a DataFrame spans the 2021 change in the renal variables."""
+    if isinstance(df, pl.LazyFrame) or "OPERYR" not in df.columns:
+        return
+    years = df["OPERYR"].cast(pl.Int32, strict=False).drop_nulls().unique().to_list()
+    if any(y >= 2021 for y in years) and len(years) > 1:
+        warnings.warn(
+            "RENAINSF is blank in the 2021 adult PUF and uses a broader definition "
+            "from 2022 (rate rises about tenfold). SERIOUS_MORBIDITY is not "
+            "comparable across these years; consider include_renal=False.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def calculate_serious_morbidity(
     df: FrameType,
     dataset_type: Literal["adult", "pediatric"] | None = None,
+    include_renal: bool = True,
 ) -> FrameType:
-    """Calculate serious morbidity composite outcome.
+    """Calculate the ACS "serious complication" composite.
 
-    Creates binary indicator for any serious complication.
+    Follows the definition used by the ACS NSQIP Surgical Risk Calculator
+    (https://riskcalculator.facs.org/RiskCalculator/about.html): cardiac arrest,
+    MI, pneumonia, progressive renal insufficiency, acute renal failure, PE, DVT,
+    return to the OR, deep incisional SSI, organ/space SSI, sepsis or septic
+    shock, unplanned intubation, UTI and wound disruption. Superficial SSI,
+    stroke, prolonged ventilation, readmission and death are not part of it.
+
+    The definition was written for adult data. For pediatric data the same
+    components are used where the file has them.
+
+    Comparing years: RENAINSF is blank in the 2021 adult PUF and has a broader
+    definition from 2022. Use ``include_renal=False`` for trends across 2021.
 
     Args:
         df: Polars DataFrame or LazyFrame
         dataset_type: Force "adult" or "pediatric" (auto-detects if None)
+        include_renal: Include RENAINSF and OPRENAFL in the composite
 
     Returns:
-        Same type as input with added SERIOUS_MORBIDITY column (0/1)
+        Same type as input with added SERIOUS_MORBIDITY column (0/1, or null
+        when every component is missing)
+
+    Raises:
+        ValueError: If none of the component columns are present
     """
-    common_complications = {
-        "WNDINFD": "Deep Incisional SSI",
-        "ORGSPCSSI": "Organ/Space SSI",
-        "OUPNEUMO": "Pneumonia",
-        "URNINFEC": "Urinary Tract Infection",
-    }
-
-    columns = _get_columns(df)
-    comp_exprs = []
-
-    for col, complication_text in common_complications.items():
-        if col in columns:
-            comp_exprs.append((pl.col(col) == complication_text).cast(pl.Int8))
-
-    yes_no_vars = []
-
     ds_type = detect_dataset_type(df, dataset_type)
+    columns = _get_columns(df)
 
-    if ds_type == "adult":
-        yes_no_vars.extend(["REOPERATION1", "READMISSION1"])
-        other_checks = ["CDARREST", "CDMI", "CNSCVA", "RENAINSF", "OPRENAFL"]
-    else:
-        yes_no_vars.extend(["REOPERATION", "READMISSION1"])
-        other_checks = ["CDARREST", "STROKE", "SEIZURE", "RENALFAIL"]
+    occurrences = [c for c in SERIOUS_COMPLICATION_COLUMNS if c in columns]
+    if not include_renal:
+        occurrences = [c for c in occurrences if c not in RENAL_COLUMNS]
+    # RETURNOR covers every adult year; REOPERATION1 starts in 2012.
+    return_to_or = [
+        c for c in ("RETURNOR", "REOPERATION1", "REOPERATION") if c in columns
+    ]
 
-    for var in yes_no_vars:
-        if var in columns:
-            comp_exprs.append((pl.col(var) == "Yes").cast(pl.Int8))
-
-    for var in other_checks:
-        if var in columns:
-            comp_exprs.append((pl.col(var) == 1).cast(pl.Int8))
-
-    if not comp_exprs:
+    components = occurrences + return_to_or
+    if not components:
         raise ValueError(f"No complication columns found in {ds_type} dataset")
 
-    morbidity_expr = (
-        pl.max_horizontal(comp_exprs).fill_null(0).alias("SERIOUS_MORBIDITY")
-    )
+    if include_renal and "RENAINSF" in columns:
+        _warn_if_renal_definition_changes(df)
 
-    return df.with_columns(morbidity_expr)
+    positive = _any_positive(occurrences, "No Complication") if occurrences else None
+    returned = _any_positive(return_to_or, "No") if return_to_or else None
+    if positive is None:
+        combined = returned
+    elif returned is None:
+        combined = positive
+    else:
+        combined = positive | returned
+    assert combined is not None  # components is non-empty
+
+    all_missing = pl.all_horizontal([pl.col(c).is_null() for c in components])
+    return df.with_columns(
+        pl.when(all_missing)
+        .then(None)
+        .otherwise(combined.cast(pl.Int8))
+        .alias("SERIOUS_MORBIDITY")
+    )
 
 
 def filter_by_age(
@@ -196,6 +253,10 @@ def create_age_groups(
 ) -> FrameType:
     """Create age group categories for analysis.
 
+    Bins include their lower edge and exclude their upper edge, so a
+    65-year-old is in "65-79" and an 18-year-old in "18-39". Ages below the
+    first custom bin are null.
+
     Args:
         df: Polars DataFrame or LazyFrame
         custom_bins: Custom age bins in years. If None, uses standard groupings.
@@ -205,6 +266,8 @@ def create_age_groups(
         Same type as input with added AGE_GROUP column
     """
     ds_type = detect_dataset_type(df, dataset_type)
+    breaks: list[float]
+    labels: list[str]
 
     if ds_type == "adult":
         if custom_bins is None:
@@ -223,18 +286,13 @@ def create_age_groups(
                     hi = int(custom_bins[i + 1] - 1)
                     labels.append(f"{lo}-{hi}")
 
-        age_expr = (
-            pl.col("AGE_AS_INT")
-            .cut(breaks, labels=labels)
-            .alias("AGE_GROUP")
-        )
+        age_col = "AGE_AS_INT"
+        lowest = custom_bins[0] if custom_bins else None
 
     else:
         if custom_bins is None:
-            bins_years = [0, 1 / 365.25, 30 / 365.25, 1, 2, 5, 12, 18, 100]
-            bins_days = [b * 365.25 for b in bins_years]
-            # Inner breakpoints only (exclude first and last boundary)
-            breaks = bins_days[1:-1]
+            # Inner breakpoints in days. 31 keeps day 30 in "1-30d".
+            breaks = [1, 31, *(y * 365.25 for y in (1, 2, 5, 12, 18))]
             labels = [
                 "<1d",
                 "1-30d",
@@ -269,13 +327,15 @@ def create_age_groups(
                             f"{int(custom_bins[i])}-{int(custom_bins[i + 1] - 1)}y"
                         )
 
-        age_expr = (
-            pl.col("AGE_DAYS")
-            .cut(breaks, labels=labels)
-            .alias("AGE_GROUP")
-        )
+        age_col = "AGE_DAYS"
+        lowest = custom_bins[0] * 365.25 if custom_bins else None
 
-    return df.with_columns(age_expr)
+    age = pl.col(age_col)
+    if lowest is not None:
+        age = pl.when(age >= lowest).then(age)
+    return df.with_columns(
+        age.cut(breaks, labels=labels, left_closed=True).alias("AGE_GROUP")
+    )
 
 
 def clean_asa_class(df: FrameType) -> FrameType:
@@ -325,7 +385,8 @@ def calculate_bmi(df: FrameType) -> FrameType:
 def standardize_sex(df: FrameType) -> FrameType:
     """Standardize sex/gender coding to M/F.
 
-    Handles different capitalizations between adult and pediatric.
+    Handles different capitalizations between adult and pediatric. The
+    "non-binary" category in recent files becomes "N".
 
     Args:
         df: Polars DataFrame or LazyFrame
@@ -360,8 +421,35 @@ def get_surgery_year(df: FrameType) -> FrameType:
         return df
 
 
+def elective_expr(columns: list[str]) -> pl.Expr:
+    """Boolean expression that is true for elective cases.
+
+    NSQIP changed how it records urgency, so each case uses the most specific
+    field available: CASETYPE == "Elective" (adult 2021 on, pediatric), then
+    ELECTSURG == "Yes" (adult 2011-2020), then EMERGNCY == "No" (adult before
+    2011). Before 2011 "elective" can therefore only mean "not an emergency",
+    which is broader than in later years.
+
+    Args:
+        columns: Column names available in the dataset
+
+    Raises:
+        ValueError: If none of the three fields are present
+    """
+    rules = [("CASETYPE", "Elective"), ("ELECTSURG", "Yes"), ("EMERGNCY", "No")]
+    available = [pl.col(col) == value for col, value in rules if col in columns]
+    if not available:
+        raise ValueError(
+            "No urgency field found. Expected CASETYPE, ELECTSURG or EMERGNCY"
+        )
+    return pl.coalesce(available)
+
+
 def filter_elective_cases(df: FrameType) -> FrameType:
-    """Filter to only elective (non-emergency) cases.
+    """Filter to elective cases, excluding urgent and emergency cases.
+
+    See ``elective_expr`` for the field used in each period. Cases whose status
+    is unknown or missing are dropped.
 
     Args:
         df: Polars DataFrame or LazyFrame
@@ -369,10 +457,7 @@ def filter_elective_cases(df: FrameType) -> FrameType:
     Returns:
         Filtered DataFrame or LazyFrame
     """
-    if "EMERGENT" in _get_columns(df):
-        return df.filter(pl.col("EMERGENT") == "No")
-    else:
-        raise ValueError("EMERGENT column not found")
+    return df.filter(elective_expr(_get_columns(df)))
 
 
 def create_outcome_summary(
@@ -391,7 +476,8 @@ def create_outcome_summary(
         dataset_type: Force "adult" or "pediatric" (auto-detects if None)
 
     Returns:
-        Summary DataFrame with counts and rates
+        Summary DataFrame with counts and rates. Total counts cases with a
+        recorded value for that outcome, and the rate is null when there are none.
 
     Example:
         >>> summary = create_outcome_summary(df.collect())
@@ -427,47 +513,36 @@ def create_outcome_summary(
             ]
         )
 
+    outcomes = [o for o in outcomes if o[0] in df.columns]
+    if group_var is not None and group_var not in df.columns:
+        group_var = None
+    groups = df[group_var].unique().sort().to_list() if group_var else [None]
+
     results: list[dict] = []
-
-    if group_var and group_var in df.columns:
-        groups = df.select(pl.col(group_var).unique().sort()).to_series().to_list()
-
-        for group in groups:
-            group_df = df.filter(pl.col(group_var) == group)
-            n_total = len(group_df)
-
-            for col, positive_val, display_name in outcomes:
-                if col in df.columns:
-                    n_positive = len(group_df.filter(pl.col(col) == positive_val))
-                    rate = (n_positive / n_total * 100) if n_total > 0 else 0
-
-                    results.append(
-                        {
-                            group_var: group,
-                            "Outcome": display_name,
-                            "N": n_positive,
-                            "Total": n_total,
-                            "Rate (%)": round(rate, 2),
-                        }
-                    )
-    else:
-        n_total = len(df)
-
+    for group in groups:
+        subset = (
+            df.filter(pl.col(group_var).eq_missing(group))
+            if group_var
+            else df
+        )
         for col, positive_val, display_name in outcomes:
-            if col in df.columns:
-                n_positive = len(df.filter(pl.col(col) == positive_val))
-                rate = (n_positive / n_total * 100) if n_total > 0 else 0
+            # Not every outcome is collected every year, so the denominator is
+            # the cases with a recorded value.
+            recorded = subset[col].drop_nulls()
+            n_positive = int((recorded == positive_val).sum())
+            n_total = len(recorded)
+            row = {group_var: group} if group_var else {}
+            row |= {
+                "Outcome": display_name,
+                "N": n_positive,
+                "Total": n_total,
+                "Rate (%)": (
+                    round(n_positive / n_total * 100, 2) if n_total else None
+                ),
+            }
+            results.append(row)
 
-                results.append(
-                    {
-                        "Outcome": display_name,
-                        "N": n_positive,
-                        "Total": n_total,
-                        "Rate (%)": round(rate, 2),
-                    }
-                )
-
-    return pl.DataFrame(results)
+    return pl.DataFrame(results, infer_schema_length=None)
 
 
 def export_for_stats(

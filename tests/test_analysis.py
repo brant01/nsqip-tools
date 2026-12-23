@@ -6,6 +6,7 @@ filter_by_age, create_age_groups, clean_asa_class, calculate_bmi, standardize_se
 get_surgery_year, filter_elective_cases, create_outcome_summary, and export_for_stats.
 """
 
+import warnings
 from pathlib import Path
 
 import polars as pl
@@ -164,10 +165,83 @@ class TestCalculateSeriousMorbidity:
         # Row 2 has REOPERATION1 = "Yes"
         assert result["SERIOUS_MORBIDITY"][2] == 1
 
-    def test_detects_readmission_as_serious_adult(self, adult_nsqip_df: pl.DataFrame):
-        result = calculate_serious_morbidity(adult_nsqip_df)
-        # Row 1 has READMISSION1 = "Yes"
-        assert result["SERIOUS_MORBIDITY"][1] == 1
+    @pytest.mark.parametrize(
+        ("column", "value"),
+        [
+            ("CDARREST", "Cardiac Arrest Requiring CPR"),
+            ("CDMI", "Myocardial Infarction"),
+            ("RENAINSF", "Progressive Renal Insufficiency"),
+            ("RENAINSF", "Postop\ufffd Renal\ufffdInsufficiency"),  # as in 2022 PUF
+            ("OPRENAFL", "Acute Renal Failure"),
+            ("OPRENAFL", "Postop Dialysis"),
+            ("PULEMBOL", "Pulmonary Embolism"),
+            ("OTHDVT", "DVT Requiring Therapy"),
+            ("OTHDVT", "Venous Thrombosis Requiring Therapy"),
+            ("OTHSYSEP", "Sepsis"),
+            ("OTHSESHOCK", "Septic Shock"),
+            ("REINTUB", "Unplanned Intubation"),
+            ("DEHIS", "Wound Disruption"),
+            ("OTHVT", "Venous Thrombosis Requiring Therapy"),  # pediatric
+        ],
+    )
+    def test_text_coded_components(self, column: str, value: str):
+        df = pl.DataFrame({"AGE_AS_INT": [50, 50], column: [value, "No Complication"]})
+        result = calculate_serious_morbidity(df)
+        assert result["SERIOUS_MORBIDITY"].to_list() == [1, 0]
+
+    @pytest.mark.parametrize(
+        ("column", "value"),
+        [
+            ("SUPINFEC", "Superficial Incisional SSI"),
+            ("CNSCVA", "Stroke/CVA"),
+            ("READMISSION1", "Yes"),
+        ],
+    )
+    def test_excluded_from_acs_definition(self, column: str, value: str):
+        df = pl.DataFrame(
+            {"AGE_AS_INT": [50], "CDMI": ["No Complication"], column: [value]}
+        )
+        assert calculate_serious_morbidity(df)["SERIOUS_MORBIDITY"][0] == 0
+
+    def test_returnor_used_before_2012(self):
+        df = pl.DataFrame(
+            {
+                "AGE_AS_INT": [50, 50],
+                "RETURNOR": ["Yes", "No"],
+                "REOPERATION1": [None, None],
+            },
+            schema_overrides={"REOPERATION1": pl.String},
+        )
+        assert calculate_serious_morbidity(df)["SERIOUS_MORBIDITY"].to_list() == [1, 0]
+
+    def test_missing_components(self):
+        df = pl.DataFrame(
+            {
+                "AGE_AS_INT": [50, 50, 50],
+                "CDMI": [None, "No Complication", None],
+                "OTHSYSEP": ["Sepsis", None, None],
+            }
+        )
+        result = calculate_serious_morbidity(df)["SERIOUS_MORBIDITY"].to_list()
+        assert result == [1, 0, None]
+
+    def test_renal_definition_warning(self):
+        df = pl.DataFrame(
+            {
+                "AGE_AS_INT": [50, 50],
+                "OPERYR": ["2019", "2022"],
+                "CDMI": ["No Complication"] * 2,
+                "RENAINSF": ["No Complication", "Postop Renal Insufficiency"],
+            }
+        )
+        with pytest.warns(UserWarning, match="RENAINSF"):
+            result = calculate_serious_morbidity(df)
+        assert result["SERIOUS_MORBIDITY"].to_list() == [0, 1]
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = calculate_serious_morbidity(df, include_renal=False)
+        assert result["SERIOUS_MORBIDITY"].to_list() == [0, 0]
 
     def test_no_morbidity_is_zero(self, adult_nsqip_df: pl.DataFrame):
         result = calculate_serious_morbidity(adult_nsqip_df)
@@ -181,11 +255,6 @@ class TestCalculateSeriousMorbidity:
         assert "SERIOUS_MORBIDITY" in result.columns
         # Row 4 has REOPERATION = "Yes"
         assert result["SERIOUS_MORBIDITY"][4] == 1
-
-    def test_uses_readmission1_for_pediatric(self, pediatric_nsqip_df: pl.DataFrame):
-        result = calculate_serious_morbidity(pediatric_nsqip_df)
-        # Row 3 has READMISSION1 = "Yes"
-        assert result["SERIOUS_MORBIDITY"][3] == 1
 
     def test_raises_on_no_complication_columns(self):
         df = pl.DataFrame({"AGE_AS_INT": [45, 67], "SEX": ["Male", "Female"]})
@@ -292,6 +361,23 @@ class TestCreateAgeGroups:
     def test_adult_age_78_in_65_79_group(self, adult_nsqip_df: pl.DataFrame):
         result = create_age_groups(adult_nsqip_df)
         assert result["AGE_GROUP"][3] == "65-79"
+
+    def test_adult_boundaries_belong_to_upper_group(self):
+        df = pl.DataFrame({"AGE_AS_INT": [17, 18, 39, 40, 64, 65, 79, 80, 90]})
+        assert create_age_groups(df)["AGE_GROUP"].cast(pl.String).to_list() == [
+            "<18", "18-39", "18-39", "40-64", "40-64", "65-79", "65-79", "80+", "80+",
+        ]
+
+    def test_pediatric_boundaries(self):
+        df = pl.DataFrame({"AGE_DAYS": [0, 1, 30, 31, 365, 366, 731, 6575]})
+        assert create_age_groups(df)["AGE_GROUP"].cast(pl.String).to_list() == [
+            "<1d", "1-30d", "1-30d", "1mo-1y", "1mo-1y", "1-2y", "2-5y", "18+y",
+        ]
+
+    def test_custom_bins_boundaries_and_below_range(self):
+        df = pl.DataFrame({"AGE_AS_INT": [39, 40, 65]})
+        groups = create_age_groups(df, custom_bins=[40, 65, 120])["AGE_GROUP"]
+        assert groups.cast(pl.String).to_list() == [None, "40-64", "65+"]
 
     def test_custom_bins_adult(self, adult_nsqip_df: pl.DataFrame):
         custom_bins = [0, 50, 70, 150]
@@ -536,30 +622,32 @@ class TestGetSurgeryYear:
 class TestFilterElectiveCases:
     """Tests for filter_elective_cases function."""
 
-    def test_filters_to_elective_only_adult(self, adult_nsqip_df: pl.DataFrame):
-        result = filter_elective_cases(adult_nsqip_df)
-        # Original has 1 emergency (row 3 with EMERGENT="Yes"), so 4 elective remain
-        assert len(result) == 4
+    def test_excludes_urgent_and_emergent(self):
+        df = pl.DataFrame({"CASETYPE": ["Elective", "Urgent", "Emergent", None]})
+        assert filter_elective_cases(df)["CASETYPE"].to_list() == ["Elective"]
 
-    def test_filters_to_elective_only_pediatric(
-        self, pediatric_nsqip_df: pl.DataFrame
+    def test_uses_the_field_recorded_in_each_period(self):
+        # One elective and one non-elective case per coding era
+        df = pl.DataFrame(
+            {
+                "OPERYR": ["2008", "2008", "2016", "2016", "2016", "2022", "2022"],
+                "EMERGNCY": ["No", "Yes", "No", "No", "No", None, None],
+                "ELECTSURG": [None, None, "Yes", "No", "Unknown", None, None],
+                "CASETYPE": [None] * 5 + ["Elective", "Urgent"],
+            }
+        )
+        result = filter_elective_cases(df)
+        assert result["OPERYR"].to_list() == ["2008", "2016", "2022"]
+
+    def test_filters_fixtures(
+        self, adult_nsqip_df: pl.DataFrame, pediatric_nsqip_df: pl.DataFrame
     ):
-        result = filter_elective_cases(pediatric_nsqip_df)
-        # Pediatric fixture has 1 emergency (row 0), so 4 elective remain
-        assert len(result) == 4
+        assert len(filter_elective_cases(adult_nsqip_df)) == 4
+        assert len(filter_elective_cases(pediatric_nsqip_df)) == 4
 
-    def test_no_emergency_rows_in_result(self, adult_nsqip_df: pl.DataFrame):
-        result = filter_elective_cases(adult_nsqip_df)
-        assert "Yes" not in result["EMERGENT"].to_list()
-
-    def test_all_result_rows_are_elective(self, adult_nsqip_df: pl.DataFrame):
-        result = filter_elective_cases(adult_nsqip_df)
-        assert all(v == "No" for v in result["EMERGENT"].to_list())
-
-    def test_raises_on_missing_emergent_column(self):
-        df = pl.DataFrame({"OTHER_COL": [1, 2, 3]})
-        with pytest.raises(ValueError, match="EMERGENT column not found"):
-            filter_elective_cases(df)
+    def test_raises_without_urgency_field(self):
+        with pytest.raises(ValueError, match="No urgency field found"):
+            filter_elective_cases(pl.DataFrame({"OTHER_COL": [1]}))
 
     def test_returns_lazyframe_when_given_lazyframe(
         self, adult_lazyframe: pl.LazyFrame
@@ -607,6 +695,20 @@ class TestCreateOutcomeSummary:
         # Superficial SSI: 1 out of 5 = 20%
         superficial_row = result.filter(pl.col("Outcome") == "Superficial SSI")
         assert superficial_row["Rate (%)"][0] == 20.0
+
+    def test_denominator_excludes_missing(self):
+        df = pl.DataFrame(
+            {
+                "AGE_AS_INT": [50] * 4,
+                "OPERYR": ["2010", "2010", "2016", "2016"],
+                "READMISSION1": [None, None, "Yes", "No"],
+            }
+        )
+        overall = create_outcome_summary(df).row(0, named=True)
+        assert (overall["N"], overall["Total"], overall["Rate (%)"]) == (1, 2, 50.0)
+
+        by_year = create_outcome_summary(df, group_var="OPERYR")
+        assert by_year["Rate (%)"].to_list() == [None, 50.0]
 
     def test_grouped_summary_includes_group_column(
         self, adult_nsqip_df: pl.DataFrame

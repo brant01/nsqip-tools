@@ -111,7 +111,6 @@ def sample_nsqip_data():
         ],
         "DEATH30": [0, 0, 0, 1, 0],
         "READMISSION": [0, 1, 0, 0, 0],
-        "WORK_RVU_TOTAL": [15.5, 12.3, 15.5, 12.8, 8.7]
     })
 
 
@@ -225,7 +224,7 @@ def adult_nsqip_df() -> pl.DataFrame:
         ],
         "READMISSION1": ["No", "Yes", "No", "No", "No"],
         "REOPERATION1": ["No", "No", "Yes", "No", "No"],
-        "EMERGENT": ["No", "No", "No", "Yes", "No"],
+        "CASETYPE": ["Elective", "Elective", "Elective", "Emergent", "Elective"],
         "OPERYR": [2022, 2022, 2023, 2023, 2023],
     })
 
@@ -267,7 +266,7 @@ def pediatric_nsqip_df() -> pl.DataFrame:
         ],
         "READMISSION1": ["No", "No", "No", "Yes", "No"],
         "REOPERATION": ["No", "No", "No", "No", "Yes"],
-        "EMERGENT": ["Yes", "No", "No", "No", "No"],
+        "CASETYPE": ["Emergent", "Elective", "Elective", "Elective", "Elective"],
         "OPERYR": [2022, 2022, 2023, 2023, 2023],
     })
 

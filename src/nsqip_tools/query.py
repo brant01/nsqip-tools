@@ -11,9 +11,11 @@ from typing import Any
 import polars as pl
 from typing_extensions import Self
 
+from .analysis import elective_expr, filter_by_age
 from .constants import (
     ALL_CPT_CODES_FIELD,
     ALL_DIAGNOSIS_CODES_FIELD,
+    CPT_COLUMNS,
     DIAGNOSIS_COLUMNS,
 )
 
@@ -47,7 +49,7 @@ class NSQIPQuery:
         ...       .filter(pl.col("AGE_AS_INT") > 50)
         ...       .with_columns(pl.col("AGE_AS_INT").alias("patient_age"))
         ...       .group_by("OPERYR")
-        ...       .agg(pl.count())
+        ...       .agg(pl.len())
         ...       .collect())
     """
 
@@ -69,7 +71,7 @@ class NSQIPQuery:
         # Check if this is a directory or single file
         if self.parquet_path.is_dir():
             # Find all parquet files
-            self.parquet_files = list(self.parquet_path.glob("*.parquet"))
+            self.parquet_files = sorted(self.parquet_path.glob("*.parquet"))
             if not self.parquet_files:
                 raise ValueError(f"No parquet files found in: {self.parquet_path}")
 
@@ -87,8 +89,10 @@ class NSQIPQuery:
             self.parquet_files = [self.parquet_path]
             self.metadata = {}
 
-        # Initialize lazy frame that reads all parquet files
+        # Initialize lazy frame that reads all parquet files. Resolving the
+        # schema here reports an unreadable file now rather than at collect().
         self._lf = self._load_all_parquet_files()
+        self._lf.collect_schema()
 
     def _load_all_parquet_files(self) -> pl.LazyFrame:
         """Load all parquet files as a single LazyFrame.
@@ -219,7 +223,9 @@ class NSQIPQuery:
 
         # Handle both string and numeric OPERYR values
         year_strs = [str(y) for y in years]
-        self._lf = self._lf.filter(pl.col("OPERYR").is_in(year_strs))
+        self._lf = self._lf.filter(
+            pl.col("OPERYR").cast(pl.String).is_in(year_strs)
+        )
         return self
 
     def filter_by_cpt(self, cpt_codes: str | list[str], use_any: bool = True) -> Self:
@@ -271,7 +277,7 @@ class NSQIPQuery:
         else:
             # Fall back to checking individual CPT columns
             schema_names = self._lf.collect_schema().names()
-            cpt_columns = [col for col in schema_names if col.startswith("CPT")]
+            cpt_columns = [col for col in CPT_COLUMNS if col in schema_names]
 
             if not cpt_columns:
                 raise ValueError("No CPT columns found in the dataset")
@@ -375,7 +381,7 @@ class NSQIPQuery:
     ) -> Self:
         """Filter data by patient age range (in years).
 
-        Uses AGE_AS_INT column for filtering.
+        Uses AGE_AS_INT for adult data and AGE_DAYS for pediatric data.
 
         Args:
             min_age: Minimum age in years (inclusive).
@@ -388,21 +394,20 @@ class NSQIPQuery:
             >>> query.filter_by_age(min_age=65)
             >>> query.filter_by_age(min_age=18, max_age=65)
         """
-        if min_age is not None:
-            self._lf = self._lf.filter(pl.col("AGE_AS_INT") >= min_age)
-        if max_age is not None:
-            self._lf = self._lf.filter(pl.col("AGE_AS_INT") <= max_age)
+        if min_age is not None or max_age is not None:
+            self._lf = filter_by_age(self._lf, min_age=min_age, max_age=max_age)
         return self
 
     def filter_elective(self) -> Self:
-        """Filter to only elective (non-emergency) cases.
+        """Filter to elective cases, excluding urgent and emergency cases.
 
-        Filters where EMERGENT == "No".
+        See ``nsqip_tools.analysis.elective_expr`` for the field used in each
+        period; before 2011 only "not an emergency" can be determined.
 
         Returns:
             Self for method chaining.
         """
-        self._lf = self._lf.filter(pl.col("EMERGENT") == "No")
+        self._lf = self._lf.filter(elective_expr(self.columns))
         return self
 
     def filter_active_variables(self, year_threshold: int = 2015) -> Self:
@@ -412,7 +417,8 @@ class NSQIPQuery:
         variables across years.
 
         Args:
-            year_threshold: Only include columns with non-null values after this year.
+            year_threshold: Only include columns with non-null values in or after
+                this year.
 
         Returns:
             Self for method chaining.
@@ -422,8 +428,10 @@ class NSQIPQuery:
 
         # Get a sample after the threshold to check which columns have values
         sample_df = (
-            self._lf.filter(pl.col("OPERYR") >= year_threshold)
-            .select(pl.all().drop_nulls().len())
+            self._lf.filter(
+                pl.col("OPERYR").cast(pl.Int32, strict=False) >= year_threshold
+            )
+            .select(pl.all().is_not_null().sum())
             .collect()
         )
 
@@ -508,6 +516,11 @@ class NSQIPQuery:
         Returns:
             The attribute from the underlying LazyFrame.
         """
+        # _lf is missing while an instance is being unpickled or copied; without
+        # this guard the lookup below would recurse forever.
+        if name == "_lf":
+            raise AttributeError(name)
+
         # Get the attribute from the LazyFrame
         attr = getattr(self._lf, name)
 

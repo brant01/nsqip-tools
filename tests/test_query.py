@@ -231,10 +231,47 @@ def test_filter_elective(tmp_path):
     df = pl.DataFrame({
         "CASEID": ["1", "2", "3"],
         "OPERYR": ["2020", "2020", "2020"],
-        "EMERGENT": ["No", "Yes", "No"],
+        "ELECTSURG": ["Yes", "No", "Yes"],
     })
     df.write_parquet(dataset_dir / "test.parquet")
 
     query = nsqip_tools.load_data(dataset_dir)
     result = query.filter_elective().collect()
     assert len(result) == 2
+
+
+def test_filter_by_year_integer_column(tmp_path):
+    path = tmp_path / "x.parquet"
+    pl.DataFrame({"OPERYR": [2020, 2021]}).write_parquet(path)
+    assert nsqip_tools.load_data(path, year=2020).count() == 1
+
+
+def test_filter_by_age_pediatric(tmp_path):
+    path = tmp_path / "x.parquet"
+    pl.DataFrame({"AGE_DAYS": [100, 4000]}).write_parquet(path)
+    assert nsqip_tools.load_data(path).filter_by_age(min_age=5).count() == 1
+
+
+def test_filter_active_variables_string_year(tmp_path):
+    path = tmp_path / "x.parquet"
+    pl.DataFrame(
+        {"OPERYR": ["2010", "2020"], "OLD": ["a", None], "NEW": [None, "b"]}
+    ).write_parquet(path)
+    query = nsqip_tools.load_data(path).filter_active_variables(2015)
+    assert query.columns == ["OPERYR", "NEW"]
+
+
+def test_cpt_fallback_searches_secondary_columns(tmp_path):
+    path = tmp_path / "x.parquet"
+    pl.DataFrame(
+        {"CPT": ["1", "2"], "CONCPT1": ["9", None], "OTHERCPT1": [None, "9"]}
+    ).write_parquet(path)
+    assert nsqip_tools.load_data(path).filter_by_cpt("9").count() == 2
+
+
+def test_query_can_be_copied(tmp_path):
+    import copy
+
+    path = tmp_path / "x.parquet"
+    pl.DataFrame({"OPERYR": ["2020"]}).write_parquet(path)
+    assert copy.copy(nsqip_tools.load_data(path)).count() == 1
