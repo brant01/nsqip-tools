@@ -194,6 +194,19 @@ class NSQIPQuery:
         # Now all frames have the same schema - concatenate them
         return pl.concat(aligned_frames, how="vertical")
 
+    def _with(self, lf: pl.LazyFrame) -> Self:
+        """Return a new query on the same dataset with a different LazyFrame.
+
+        Filters never modify the query they are called on, so several cohorts
+        can be built from one base query.
+        """
+        new_query = self.__class__.__new__(self.__class__)
+        new_query.parquet_path = self.parquet_path
+        new_query.parquet_files = self.parquet_files
+        new_query.metadata = self.metadata
+        new_query._lf = lf
+        return new_query
+
     @property
     def lazy_frame(self) -> pl.LazyFrame:
         """Get the underlying Polars LazyFrame.
@@ -212,7 +225,7 @@ class NSQIPQuery:
             years: Single year or list of years to include.
 
         Returns:
-            Self for method chaining.
+            A new query, for method chaining.
 
         Examples:
             >>> query.filter_by_year(2021)
@@ -223,10 +236,9 @@ class NSQIPQuery:
 
         # Handle both string and numeric OPERYR values
         year_strs = [str(y) for y in years]
-        self._lf = self._lf.filter(
-            pl.col("OPERYR").cast(pl.String).is_in(year_strs)
+        return self._with(
+            self._lf.filter(pl.col("OPERYR").cast(pl.String).is_in(year_strs))
         )
-        return self
 
     def filter_by_cpt(self, cpt_codes: str | list[str], use_any: bool = True) -> Self:
         """Filter by CPT codes.
@@ -239,7 +251,7 @@ class NSQIPQuery:
                     If False, include rows with ALL of the specified codes.
 
         Returns:
-            Self for method chaining.
+            A new query, for method chaining.
 
         Examples:
             >>> # Find cases with specific CPT code
@@ -272,8 +284,6 @@ class NSQIPQuery:
                         for code in cpt_codes
                     ]
                 )
-
-            self._lf = self._lf.filter(expr)
         else:
             # Fall back to checking individual CPT columns
             schema_names = self._lf.collect_schema().names()
@@ -297,9 +307,7 @@ class NSQIPQuery:
                     expressions.append(code_expr)
                 expr = pl.all_horizontal(expressions)
 
-            self._lf = self._lf.filter(expr)
-
-        return self
+        return self._with(self._lf.filter(expr))
 
     def filter_by_diagnosis(
         self, diagnosis_codes: str | list[str], use_any: bool = True
@@ -314,7 +322,7 @@ class NSQIPQuery:
                     If False, include rows with ALL of the specified codes.
 
         Returns:
-            Self for method chaining.
+            A new query, for method chaining.
 
         Examples:
             >>> # Single diagnosis
@@ -345,8 +353,6 @@ class NSQIPQuery:
                         for code in diagnosis_codes
                     ]
                 )
-
-            self._lf = self._lf.filter(expr)
         else:
             # Fall back to checking individual columns
             diag_columns = []
@@ -370,9 +376,7 @@ class NSQIPQuery:
                     expressions.append(code_expr)
                 expr = pl.all_horizontal(expressions)
 
-            self._lf = self._lf.filter(expr)
-
-        return self
+        return self._with(self._lf.filter(expr))
 
     def filter_by_age(
         self,
@@ -388,15 +392,15 @@ class NSQIPQuery:
             max_age: Maximum age in years (inclusive).
 
         Returns:
-            Self for method chaining.
+            A new query, for method chaining.
 
         Examples:
             >>> query.filter_by_age(min_age=65)
             >>> query.filter_by_age(min_age=18, max_age=65)
         """
-        if min_age is not None or max_age is not None:
-            self._lf = filter_by_age(self._lf, min_age=min_age, max_age=max_age)
-        return self
+        if min_age is None and max_age is None:
+            return self
+        return self._with(filter_by_age(self._lf, min_age=min_age, max_age=max_age))
 
     def filter_elective(self) -> Self:
         """Filter to elective cases, excluding urgent and emergency cases.
@@ -405,10 +409,9 @@ class NSQIPQuery:
         period; before 2011 only "not an emergency" can be determined.
 
         Returns:
-            Self for method chaining.
+            A new query, for method chaining.
         """
-        self._lf = self._lf.filter(elective_expr(self.columns))
-        return self
+        return self._with(self._lf.filter(elective_expr(self.columns)))
 
     def filter_active_variables(self, year_threshold: int = 2015) -> Self:
         """Filter to only include variables active after a certain year.
@@ -421,7 +424,7 @@ class NSQIPQuery:
                 this year.
 
         Returns:
-            Self for method chaining.
+            A new query, for method chaining.
         """
         # This would require column-level metadata about when variables were active
         # For now, we'll select columns that have non-null values after the threshold
@@ -442,9 +445,7 @@ class NSQIPQuery:
                 active_columns.append(col)
 
         # Select only active columns
-        self._lf = self._lf.select(active_columns)
-
-        return self
+        return self._with(self._lf.select(active_columns))
 
     @property
     def columns(self) -> list[str]:
@@ -516,9 +517,9 @@ class NSQIPQuery:
         Returns:
             The attribute from the underlying LazyFrame.
         """
-        # _lf is missing while an instance is being unpickled or copied; without
-        # this guard the lookup below would recurse forever.
-        if name == "_lf":
+        # copy and pickle probe for special methods and for _lf before it is set.
+        # Those must not be passed on to the LazyFrame.
+        if name == "_lf" or name.startswith("__"):
             raise AttributeError(name)
 
         # Get the attribute from the LazyFrame
@@ -530,13 +531,7 @@ class NSQIPQuery:
             def wrapper(*args: Any, **kwargs: Any) -> Any:
                 result = attr(*args, **kwargs)
                 if isinstance(result, pl.LazyFrame):
-                    # Create a new NSQIPQuery with the modified LazyFrame
-                    new_query = NSQIPQuery.__new__(NSQIPQuery)
-                    new_query.parquet_path = self.parquet_path
-                    new_query.parquet_files = self.parquet_files
-                    new_query.metadata = self.metadata
-                    new_query._lf = result
-                    return new_query
+                    return self._with(result)
                 return result
 
             return wrapper

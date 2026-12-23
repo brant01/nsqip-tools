@@ -275,3 +275,14 @@ def test_query_can_be_copied(tmp_path):
     path = tmp_path / "x.parquet"
     pl.DataFrame({"OPERYR": ["2020"]}).write_parquet(path)
     assert copy.copy(nsqip_tools.load_data(path)).count() == 1
+
+
+def test_filters_do_not_change_the_base_query(tmp_path):
+    dataset_dir = tmp_path / "test_dataset"
+    create_test_parquet_dataset(dataset_dir)
+    base = nsqip_tools.load_data(dataset_dir)
+
+    assert base.filter_by_cpt("44970").count() == 2
+    assert base.filter_by_cpt("47562").count() == 1
+    assert base.filter_by_year(2020).count() == 2
+    assert base.count() == 4
