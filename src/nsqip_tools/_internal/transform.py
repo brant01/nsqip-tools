@@ -7,6 +7,7 @@ from pathlib import Path
 import polars as pl
 
 from ..constants import (
+    ADDITIONAL_WORK_RVU_COLUMNS,
     AGE_AS_INT_FIELD,
     AGE_FIELD,
     AGE_IS_90_PLUS_FIELD,
@@ -16,10 +17,14 @@ from ..constants import (
     COMMA_SEPARATED_COLUMNS,
     CPT_COLUMNS,
     DIAGNOSIS_COLUMNS,
+    FREE_FLAP_CPT_CODES,
+    HAS_FREE_FLAP_FIELD,
     NEVER_NUMERIC,
+    PRINCIPAL_WORK_RVU_COLUMN,
     RACE_COMBINED_FIELD,
     RACE_FIELD,
     RACE_NEW_FIELD,
+    WORK_RVU_TOTAL_FIELD,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,6 +63,8 @@ def apply_transformations(parquet_dir: Path, dataset_type: str, memory_limit: st
         df = create_diagnosis_array(df)
         df = split_comma_separated_columns(df)
         df = combine_race_columns(df)
+        df = add_work_rvu_total(df)
+        df = add_free_flap_indicator(df)
 
         # Write back to parquet
         df.write_parquet(parquet_file)
@@ -69,7 +76,7 @@ def apply_transformations(parquet_dir: Path, dataset_type: str, memory_limit: st
         metadata = json.load(f)
 
     metadata["transformations_applied"] = True
-    metadata["transformation_version"] = "3.0"
+    metadata["transformation_version"] = "3.1"
 
     with open(metadata_path, 'w') as f:
         json.dump(metadata, f, indent=2)
@@ -312,6 +319,66 @@ def create_diagnosis_array(df: pl.DataFrame) -> pl.DataFrame:
     )
 
     logger.info(f"Created {ALL_DIAGNOSIS_CODES_FIELD} from {len(diag_cols)} diagnosis columns")
+    return df
+
+
+def add_work_rvu_total(df: pl.DataFrame) -> pl.DataFrame:
+    """Add the summed work RVUs of every procedure in the operation.
+
+    Concurrent procedures may belong to another surgeon or team, so the total
+    describes the operation rather than one surgeon. It is a plain sum, without
+    multiple-procedure payment reductions.
+
+    Args:
+        df: Input DataFrame
+
+    Returns:
+        DataFrame with the total added; null where the principal procedure has
+        no work RVU, because a partial sum would look like a complete one
+    """
+    if PRINCIPAL_WORK_RVU_COLUMN not in df.columns:
+        logger.warning("No %s column found", PRINCIPAL_WORK_RVU_COLUMN)
+        return df
+
+    # Columns that are empty in every year are still strings at this point
+    principal = pl.col(PRINCIPAL_WORK_RVU_COLUMN).cast(pl.Float64)
+    additional = [
+        pl.col(col).cast(pl.Float64).fill_null(0.0)
+        for col in ADDITIONAL_WORK_RVU_COLUMNS
+        if col in df.columns
+    ]
+    # "+" keeps a missing principal value null; sum_horizontal would skip it
+    df = df.with_columns(
+        (principal + pl.sum_horizontal(pl.lit(0.0), *additional)).alias(
+            WORK_RVU_TOTAL_FIELD
+        )
+    )
+    logger.info(
+        f"Created {WORK_RVU_TOTAL_FIELD} from {len(additional) + 1} work RVU columns"
+    )
+    return df
+
+
+def add_free_flap_indicator(df: pl.DataFrame) -> pl.DataFrame:
+    """Flag operations where any CPT code is a microvascular free flap.
+
+    Args:
+        df: Input DataFrame, after ``create_cpt_array``
+
+    Returns:
+        DataFrame with the free flap flag added
+    """
+    if ALL_CPT_CODES_FIELD not in df.columns:
+        logger.warning("No %s column found", ALL_CPT_CODES_FIELD)
+        return df
+
+    df = df.with_columns(
+        pl.col(ALL_CPT_CODES_FIELD)
+        .list.eval(pl.element().is_in(FREE_FLAP_CPT_CODES))
+        .list.any()
+        .alias(HAS_FREE_FLAP_FIELD)
+    )
+    logger.info(f"Created {HAS_FREE_FLAP_FIELD}")
     return df
 
 

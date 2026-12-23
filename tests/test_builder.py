@@ -83,8 +83,9 @@ def test_build_end_to_end(tmp_path):
     assert df["AGE_AS_INT"].to_list() == [90, 45, 60]
     assert df["OPTIME"].to_list() == [120.0, None, 95.5]
     assert df["ALL_CPT_CODES"].to_list() == [["69930"], ["69930"], ["42415"]]
+    assert df["HAS_FREE_FLAP"].to_list() == [False, False, False]
+    # No work RVU columns in these files, so no total rather than a false 0
     assert "WORK_RVU_TOTAL" not in df.columns
-    assert "HAS_FREE_FLAP" not in df.columns
     assert result["dictionary"].exists()
     assert "Transforming adult_2021.parquet" in result["log"].read_text()
 

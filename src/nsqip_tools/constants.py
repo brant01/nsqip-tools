@@ -94,6 +94,38 @@ DATASET_TYPES: set[str] = {"adult", "pediatric"}
 ALL_CPT_CODES_FIELD: str = "ALL_CPT_CODES"
 ALL_DIAGNOSIS_CODES_FIELD: str = "ALL_DIAGNOSIS_CODES"
 
+# Work RVUs for the principal, other and concurrent procedures
+PRINCIPAL_WORK_RVU_COLUMN: str = "WORKRVU"
+ADDITIONAL_WORK_RVU_COLUMNS: list[str] = [
+    *[f"OTHERWRVU{i}" for i in range(1, 11)],
+    *[f"CONWRVU{i}" for i in range(1, 11)],
+]
+WORK_RVU_TOTAL_FIELD: str = "WORK_RVU_TOTAL"
+
+# CPT codes for microvascular free tissue transfer, chosen for head and neck
+# reconstruction. Breast (19364), omental (49906) and osteocutaneous metatarsal
+# and great toe (20972, 20973) free flaps are deliberately left out.
+SOFT_TISSUE_FREE_FLAP_CPT_CODES: list[str] = [
+    "15756",  # Free muscle or myocutaneous flap
+    "15757",  # Free skin flap
+    "15758",  # Free fascial flap
+    "15842",  # Free muscle flap for facial paralysis
+    "43496",  # Free jejunum transfer
+]
+BONE_FREE_FLAP_CPT_CODES: list[str] = [
+    "20955",  # Fibula
+    "20956",  # Iliac crest
+    "20957",  # Metatarsal
+    "20962",  # Other bone
+    "20969",  # Osteocutaneous, other than iliac crest, metatarsal or great toe
+    "20970",  # Osteocutaneous, iliac crest
+]
+FREE_FLAP_CPT_CODES: list[str] = [
+    *SOFT_TISSUE_FREE_FLAP_CPT_CODES,
+    *BONE_FREE_FLAP_CPT_CODES,
+]
+HAS_FREE_FLAP_FIELD: str = "HAS_FREE_FLAP"
+
 # Expected case counts by year for data verification
 EXPECTED_CASE_COUNTS: dict[str, dict[str, int]] = {
     "adult": {

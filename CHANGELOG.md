@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
+Rebuild parquet datasets to get the new columns.
+
+### Added
+- `WORK_RVU_TOTAL`: sum of `WORKRVU`, `OTHERWRVU1-10` and `CONWRVU1-10`, null when
+  `WORKRVU` is missing. Before 0.5.0 this column was a placeholder that was always 0
+- `HAS_FREE_FLAP`: true when any CPT code is a microvascular free flap (codes in
+  `constants.FREE_FLAP_CPT_CODES`). The list is meant for head and neck research
+  and leaves out breast (19364), omental (49906) and osteocutaneous metatarsal
+  and great toe (20972, 20973) flaps. Before 0.5.0 it was always false
+
 ## [0.5.0] - 2026-12-22
 
 Results can change from 0.4.0. Rebuild parquet datasets to get the build fixes;

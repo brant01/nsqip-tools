@@ -9,6 +9,9 @@ import polars as pl
 import pytest
 
 from nsqip_tools._internal.transform import (
+    add_free_flap_indicator,
+    add_work_rvu_total,
+    apply_transformations,
     combine_race_columns,
     convert_numeric_columns,
     create_cpt_array,
@@ -17,6 +20,7 @@ from nsqip_tools._internal.transform import (
     process_age_columns,
     validate_schema_consistency,
 )
+from nsqip_tools.constants import CPT_COLUMNS, FREE_FLAP_CPT_CODES
 
 
 @pytest.mark.unit
@@ -181,6 +185,86 @@ class TestCreateCptArray:
         # Just check that the function doesn't crash
         assert len(result) == 3
         assert "other_col" in result.columns
+
+
+@pytest.mark.unit
+class TestAddWorkRvuTotal:
+    """Test the summed work RVUs."""
+
+    def test_sums_principal_other_and_concurrent(self):
+        df = pl.DataFrame({
+            "WORKRVU": [10.0],
+            "OTHERWRVU1": [2.5],
+            "OTHERWRVU10": [1.0],
+            "CONWRVU1": [4.0],
+            "CONWRVU10": [0.5],
+        })
+        assert add_work_rvu_total(df)["WORK_RVU_TOTAL"].to_list() == [18.0]
+
+    def test_missing_additional_procedures_count_as_zero(self):
+        df = pl.DataFrame(
+            {"WORKRVU": [10.0], "OTHERWRVU1": [None], "CONWRVU1": [None]},
+            schema_overrides={"OTHERWRVU1": pl.Float64, "CONWRVU1": pl.String},
+        )
+        assert add_work_rvu_total(df)["WORK_RVU_TOTAL"].to_list() == [10.0]
+
+    def test_missing_principal_gives_null_not_partial_sum(self):
+        df = pl.DataFrame({"WORKRVU": [None, 0.0], "OTHERWRVU1": [5.0, 5.0]})
+        assert add_work_rvu_total(df)["WORK_RVU_TOTAL"].to_list() == [None, 5.0]
+
+    def test_principal_only(self):
+        df = pl.DataFrame({"WORKRVU": [10, 3]})
+        assert add_work_rvu_total(df)["WORK_RVU_TOTAL"].to_list() == [10.0, 3.0]
+
+    def test_without_rvu_columns_is_unchanged(self):
+        df = pl.DataFrame({"CASEID": ["1"]})
+        assert add_work_rvu_total(df).columns == ["CASEID"]
+
+
+@pytest.mark.unit
+class TestAddFreeFlapIndicator:
+    """Test the free flap flag."""
+
+    @pytest.mark.parametrize("code", FREE_FLAP_CPT_CODES)
+    def test_flags_every_free_flap_code(self, code):
+        df = pl.DataFrame({"ALL_CPT_CODES": [["41155", code]]})
+        assert add_free_flap_indicator(df)["HAS_FREE_FLAP"].to_list() == [True]
+
+    @pytest.mark.parametrize("column", CPT_COLUMNS)
+    def test_finds_the_code_in_every_cpt_column(self, column):
+        row = {name: "42821" for name in CPT_COLUMNS} | {column: "15757"}
+        df = create_cpt_array(pl.DataFrame([row]))
+        assert add_free_flap_indicator(df)["HAS_FREE_FLAP"].to_list() == [True]
+
+    def test_other_or_no_codes_are_false(self):
+        # 15734 is a pedicled flap; 19364 (breast) is left out by design
+        df = pl.DataFrame(
+            {"ALL_CPT_CODES": [["15734", "19364"], []]},
+            schema={"ALL_CPT_CODES": pl.List(pl.String)},
+        )
+        assert add_free_flap_indicator(df)["HAS_FREE_FLAP"].to_list() == [False, False]
+
+
+@pytest.mark.unit
+def test_apply_transformations_adds_same_columns_in_every_year(tmp_path):
+    """A year with no additional procedures must keep the same schema."""
+    base = {"OTHERWRVU1": None, "CONWRVU1": None, "OTHERCPT1": None}
+    rows = {
+        "adult_2021": base | {"CPT": "41155", "WORKRVU": "44"},
+        "adult_2022": base
+        | {"CPT": "41155", "WORKRVU": "44.5", "OTHERCPT1": "15757", "OTHERWRVU1": "37"},
+    }
+    for name, row in rows.items():
+        pl.DataFrame([row], schema={c: pl.String for c in row}).write_parquet(
+            tmp_path / f"{name}.parquet"
+        )
+    (tmp_path / "metadata.json").write_text("{}")
+
+    apply_transformations(tmp_path, "adult", "1GB")
+
+    df = pl.read_parquet(tmp_path / "*.parquet").sort("WORKRVU")
+    assert df["WORK_RVU_TOTAL"].to_list() == [44.0, 81.5]
+    assert df["HAS_FREE_FLAP"].to_list() == [False, True]
 
 
 @pytest.mark.unit

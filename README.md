@@ -170,6 +170,10 @@ result = (nsqip_tools.load_data(path)
 3. **CPT Array** -- All CPT columns combined into `ALL_CPT_CODES` list column
 4. **Diagnosis Array** -- All diagnosis columns combined into `ALL_DIAGNOSIS_CODES` list column
 5. **Race Combination** -- `RACE` and `RACE_NEW` merged into `RACE_COMBINED`
+6. **Work RVU Total** -- `WORK_RVU_TOTAL` sums `WORKRVU`, `OTHERWRVU1-10` and `CONWRVU1-10`; null when `WORKRVU` is missing. Concurrent procedures may belong to another surgeon, and no multiple-procedure reduction is applied
+7. **Free Flap Flag** -- `HAS_FREE_FLAP` is true when any CPT code is in `constants.FREE_FLAP_CPT_CODES`
+
+**`HAS_FREE_FLAP` is meant for head and neck research.** It does not count breast free flaps (CPT 19364), which outnumber all the included codes in 2022 adult data, or omental (49906) and osteocutaneous metatarsal and great toe flaps (20972, 20973). The included codes are also used at other body sites, so add your own diagnosis or procedure filter to select head and neck cases. To find the excluded flaps, search `ALL_CPT_CODES`.
 
 ## Configuration
 
