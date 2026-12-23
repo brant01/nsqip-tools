@@ -58,8 +58,7 @@ test_real_data.py
 # Claude Code - local settings only
 .claude/settings.local.json
 
-# Allow Claude Code config files (override exclusions)
-!.claude/settings.json
-
-# Tracked in git, but left out of published packages
+# Tracked in git, but left out of published packages. Do not re-include
+# these with "!": hatchling reads this file and would package them
 CLAUDE.md
+.claude/settings.json
