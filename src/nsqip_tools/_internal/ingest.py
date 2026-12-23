@@ -5,6 +5,8 @@ from pathlib import Path
 
 import polars as pl
 
+logger = logging.getLogger(__name__)
+
 
 def create_parquet_from_text(
     text_file_dir: Path,
@@ -21,15 +23,18 @@ def create_parquet_from_text(
         
     Returns:
         Path to the parquet directory
+
+    Raises:
+        RuntimeError: If any file fails to convert, after trying all of them
     """
-    logging.info("Starting parquet creation process.")
+    logger.info("Starting parquet creation process.")
 
     if not text_file_dir.exists():
         raise FileNotFoundError(f"Data directory not found: {text_file_dir}")
 
     txt_files = sorted(text_file_dir.glob("*.txt"))
     if not txt_files:
-        logging.warning(f"No .txt files found in {text_file_dir}")
+        logger.warning(f"No .txt files found in {text_file_dir}")
         raise ValueError(f"No .txt files found in {text_file_dir}")
 
     # Use provided output directory or default to text file directory
@@ -42,18 +47,19 @@ def create_parquet_from_text(
 
     parquet_dir.mkdir(exist_ok=True)
 
-    logging.info(f"Dataset type: {dataset_type}")
-    logging.info(f"Found {len(txt_files)} files to process in {text_file_dir}")
-    logging.info(f"Output parquet directory: {parquet_dir}")
+    logger.info(f"Dataset type: {dataset_type}")
+    logger.info(f"Found {len(txt_files)} files to process in {text_file_dir}")
+    logger.info(f"Output parquet directory: {parquet_dir}")
 
     # Get all columns from all files first
     all_columns = get_all_columns(txt_files)
-    logging.info(f"Unified column set has {len(all_columns)} columns.")
+    logger.info(f"Unified column set has {len(all_columns)} columns.")
 
     # Process each file
-    successful_files = []
+    successful_files: list[str] = []
+    failures: list[str] = []
     for i, file_path in enumerate(txt_files):
-        logging.info(f"[{i+1}/{len(txt_files)}] Processing {file_path.name}")
+        logger.info(f"[{i+1}/{len(txt_files)}] Processing {file_path.name}")
 
         try:
             df = read_clean_csv(file_path)
@@ -61,19 +67,31 @@ def create_parquet_from_text(
 
             # Write to parquet with year suffix if OPERYR exists
             if "OPERYR" in df.columns:
-                year = df["OPERYR"].unique()[0]
+                # The 2005/2006 release holds two years; name it for the later one
+                year = str(df["OPERYR"].drop_nulls().sort()[-1])
                 parquet_path = parquet_dir / f"{dataset_type}_{year}.parquet"
             else:
                 parquet_path = parquet_dir / f"{file_path.stem}.parquet"
 
+            if parquet_path.name in successful_files:
+                raise ValueError(
+                    f"{parquet_path.name} was already written from another file"
+                )
             df.write_parquet(parquet_path)
             successful_files.append(parquet_path.name)
 
-            logging.info(f"Wrote {df.shape[0]} rows to {parquet_path.name}")
+            logger.info(f"Wrote {df.shape[0]} rows to {parquet_path.name}")
 
         except Exception as e:
-            logging.error(f"Error processing file {file_path.name}: {e}")
-            continue
+            logger.error(f"Error processing file {file_path.name}: {e}")
+            failures.append(f"{file_path.name} ({e})")
+
+    # A dataset with a year missing looks complete downstream, so stop here
+    if failures:
+        raise RuntimeError(
+            f"{len(failures)} of {len(txt_files)} files failed to convert: "
+            + "; ".join(failures)
+        )
 
     # Create metadata file
     metadata = {
@@ -90,8 +108,8 @@ def create_parquet_from_text(
     with open(metadata_path, 'w') as f:
         json.dump(metadata, f, indent=2)
 
-    logging.info(f"Created metadata file: {metadata_path}")
-    logging.info(f"Parquet dataset complete. Processed {len(successful_files)} files.")
+    logger.info(f"Created metadata file: {metadata_path}")
+    logger.info(f"Parquet dataset complete. Processed {len(successful_files)} files.")
 
     return parquet_dir
 
@@ -116,7 +134,7 @@ def read_clean_csv(file_path: Path) -> pl.DataFrame:
             infer_schema_length=0,  # Don't infer, treat all as string
         )
     except Exception as e:
-        logging.error(f"Error reading file {file_path}: {e}")
+        logger.error(f"Error reading file {file_path}: {e}")
         raise
 
     # Uppercase column names
@@ -134,7 +152,7 @@ def get_all_columns(file_paths: list[Path]) -> list[str]:
     Returns:
         List of unique column names in sorted order
     """
-    all_cols = set()
+    all_cols: set[str] = set()
 
     for file in file_paths:
         # Use scan_csv for memory efficiency

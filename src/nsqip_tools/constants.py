@@ -30,34 +30,48 @@ CPT_COLUMNS: list[str] = [
     *[f"OTHERCPT{i}" for i in range(1, 11)],  # OTHERCPT1 through OTHERCPT10
 ]
 
-# Diagnosis code columns - these are ICD codes that must remain strings
+# Postoperative diagnosis columns (ICD-9 and ICD-10) for the index operation
 DIAGNOSIS_COLUMNS: list[str] = [
-    "PODIAG",  # Post-operative diagnosis
-    "PODIAG10",  # ICD-10 post-op diagnosis
-    "READMUNRELICD93",  # ICD-9 readmission diagnosis
-    "READMUNRELICD94",
-    "READMUNRELICD95",
-    "READMUNRELICD101",  # ICD-10 readmission diagnosis
-    "READMUNRELICD102",
-    "READMUNRELICD103",
-    "READMUNRELICD104",
-    "READMUNRELICD105",
+    "PODIAG",
+    "PODIAG10",
+    "PODIAG_OTHER",
+    "PODIAG_OTHER10",
+]
+
+# Codes recorded for a later readmission or reoperation. Kept as strings, but not
+# part of ALL_DIAGNOSIS_CODES because they do not describe the index operation.
+SUBSEQUENT_EVENT_CODE_COLUMNS: list[str] = [
+    *[
+        f"READM{kind}ICD{version}{i}"
+        for kind in ("REL", "UNREL")
+        for version in ("9", "10")
+        for i in range(1, 6)
+    ],
+    "REOPORCPT1",
+    "REOPORICD91",
+    "REOPORICD101",
+    "REOPOR1ICD101",
+    "REOPOR2CPT1",
+    "REOPOR2ICD91",
+    "REOPOR2ICD101",
 ]
 
 # All columns that should never be converted to numeric
 # This is the union of all the above categories
 NEVER_NUMERIC: set[str] = (
-    STRING_VARIABLES |
-    set(CPT_COLUMNS) |
-    set(DIAGNOSIS_COLUMNS)
+    STRING_VARIABLES
+    | set(CPT_COLUMNS)
+    | set(DIAGNOSIS_COLUMNS)
+    | set(SUBSEQUENT_EVENT_CODE_COLUMNS)
 )
 
 # Columns that contain comma-separated values
-COMMA_SEPARATED_COLUMNS: set[str] = {
+# (a tuple, so derived columns are created in the same order in every run)
+COMMA_SEPARATED_COLUMNS: tuple[str, ...] = (
     "ANESTHES_OTHER",
     "IMMUNO_CAT",
     "OP_APPROACH",
-}
+)
 
 # Special handling for age field
 AGE_FIELD: str = "AGE"
@@ -83,8 +97,9 @@ ALL_DIAGNOSIS_CODES_FIELD: str = "ALL_DIAGNOSIS_CODES"
 # Expected case counts by year for data verification
 EXPECTED_CASE_COUNTS: dict[str, dict[str, int]] = {
     "adult": {
-        "2005": 152490,  # Combined 2005/2006
-        "2006": 152490,  # Combined 2005/2006
+        # Released as one 2005/2006 file with 152,490 cases
+        "2005": 33930,
+        "2006": 118560,
         "2007": 211407,
         "2008": 271368,
         "2009": 336190,
@@ -92,7 +107,8 @@ EXPECTED_CASE_COUNTS: dict[str, dict[str, int]] = {
         "2011": 442149,
         "2012": 543885,
         "2013": 651940,
-        "2014": 750397,
+        # The file has 750,937 unique CASEIDs; ACS guides print 750,397
+        "2014": 750937,
         "2015": 885502,
         "2016": 1000393,
         "2017": 1028713,
@@ -100,6 +116,7 @@ EXPECTED_CASE_COUNTS: dict[str, dict[str, int]] = {
         "2019": 1076441,
         "2020": 902968,
         "2021": 983851,
+        "2022": 1011899,
     },
     "pediatric": {
         "2012": 51008,
@@ -113,5 +130,6 @@ EXPECTED_CASE_COUNTS: dict[str, dict[str, int]] = {
         "2020": 128395,
         "2021": 141843,
         "2022": 146331,
+        "2023": 151466,
     }
 }

@@ -31,11 +31,12 @@ def format_bytes(num_bytes: int) -> str:
     Returns:
         Formatted string (e.g., "4.5GB", "512MB").
     """
+    size = float(num_bytes)
     for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
-        if num_bytes < 1024.0:
-            return f"{num_bytes:.1f}{unit}"
-        num_bytes /= 1024.0
-    return f"{num_bytes:.1f}PB"
+        if size < 1024.0:
+            return f"{size:.1f}{unit}"
+        size /= 1024.0
+    return f"{size:.1f}PB"
 
 
 def get_recommended_memory_limit(conservative: bool = True) -> str:

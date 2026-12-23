@@ -3,6 +3,7 @@ This module provides the high-level interface for converting NSQIP text files
 into optimized parquet datasets with standard transformations.
 """
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -87,6 +88,14 @@ def build_parquet_dataset(
         )
     if not data_dir.exists():
         raise ValueError(f"Data directory does not exist: {data_dir}")
+    if not any(data_dir.glob("*.txt")):
+        raise ValueError(f"No .txt files found in {data_dir}")
+    if memory_limit is not None and not re.fullmatch(
+        r"\d+(\.\d+)?\s*[KMGT]?B", memory_limit.strip(), re.IGNORECASE
+    ):
+        raise ValueError(
+            f"Invalid memory limit '{memory_limit}'. Use a form like '4GB'"
+        )
 
     # Create clean directory structure
     if output_dir is None:
@@ -107,7 +116,12 @@ def build_parquet_dataset(
     file_handler.setFormatter(
         logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
     )
-    logger.addHandler(file_handler)
+    # Attach to the package logger so ingest and transform messages are kept too
+    package_logger = logging.getLogger("nsqip_tools")
+    previous_level = package_logger.level
+    package_logger.addHandler(file_handler)
+    if package_logger.getEffectiveLevel() > logging.INFO:
+        package_logger.setLevel(logging.INFO)
 
     # Determine memory limit if not specified
     if memory_limit is None:
@@ -156,7 +170,8 @@ def build_parquet_dataset(
         raise RuntimeError(f"Failed to build NSQIP dataset: {e!s}") from e
     finally:
         # Remove the file handler to avoid duplicate logs
-        logger.removeHandler(file_handler)
+        package_logger.removeHandler(file_handler)
+        package_logger.setLevel(previous_level)
         file_handler.close()
 
 
@@ -183,29 +198,29 @@ def _verify_case_counts(parquet_dir: Path, dataset_type: str) -> None:
         return
 
     # Read all parquet files and count by year
-    actual_counts = {}
+    actual_counts: dict[str, int] = {}
     for parquet_file in parquet_dir.glob("*.parquet"):
-        if parquet_file.name == "metadata.json":
-            continue
-
         df = pl.scan_parquet(parquet_file)
 
         # Try to get year from OPERYR column
-        if "OPERYR" in df.columns:
-            year_counts = df.group_by("OPERYR").agg(pl.count()).collect()
+        if "OPERYR" in df.collect_schema().names():
+            year_counts = df.group_by("OPERYR").len().collect()
             for row in year_counts.iter_rows():
                 year = str(row[0])
                 count = row[1]
                 actual_counts[year] = actual_counts.get(year, 0) + count
         else:
             # If no OPERYR, count total rows
-            total = df.select(pl.count()).collect().item()
+            total = df.select(pl.len()).collect().item()
             actual_counts["total"] = actual_counts.get("total", 0) + total
 
     # Compare counts
     has_mismatch = False
     for year, expected in expected_counts.items():
-        actual = actual_counts.get(year, 0)
+        if year not in actual_counts:
+            logger.info(f"Year {year}: not in this dataset")
+            continue
+        actual = actual_counts[year]
         if actual != expected:
             logger.warning(
                 f"Case count mismatch for year {year}: "
@@ -219,7 +234,9 @@ def _verify_case_counts(parquet_dir: Path, dataset_type: str) -> None:
     # Report any unexpected years
     for year, count in actual_counts.items():
         if year not in expected_counts:
-            logger.warning(f"Unexpected year {year} with {count:,} cases")
+            logger.warning(
+                f"Year {year}: {count:,} cases, no published count to compare"
+            )
 
     if has_mismatch:
         logger.warning("Case count verification completed with mismatches")
@@ -297,5 +314,3 @@ def _generate_data_dictionary(parquet_dir: Path, output_dir: Path, dataset_type:
 
     return dict_path
 
-
-# Keep backward compatibility

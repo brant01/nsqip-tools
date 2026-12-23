@@ -122,20 +122,6 @@ class TestAdultNSQIP:
         sample = adult_nsqip_query.sample(100)
         assert "RACE_COMBINED" in sample.columns
 
-    def test_work_rvu_total(self, adult_nsqip_query):
-        """Test WORK_RVU_TOTAL calculation."""
-        sample = adult_nsqip_query.sample(100)
-
-        assert "WORK_RVU_TOTAL" in sample.columns
-
-        # Check values are reasonable
-        rvu_stats = sample.select(
-            pl.col("WORK_RVU_TOTAL").drop_nulls().describe()
-        ).to_dicts()[0]
-
-        assert rvu_stats["min"] >= 0
-        assert rvu_stats["max"] < 1000  # Reasonable upper bound
-
     def test_filter_by_cpt(self, adult_nsqip_query):
         """Test CPT code filtering."""
         # Common laparoscopic procedures

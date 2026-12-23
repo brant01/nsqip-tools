@@ -61,5 +61,38 @@ def test_expected_case_counts():
     assert EXPECTED_CASE_COUNTS["pediatric"]["2022"] == 146331
 
     # Check 2005/2006 combined year
-    assert EXPECTED_CASE_COUNTS["adult"]["2005"] == 152490
-    assert EXPECTED_CASE_COUNTS["adult"]["2006"] == 152490
+    adult = EXPECTED_CASE_COUNTS["adult"]
+    assert adult["2005"] + adult["2006"] == 152490
+
+
+def _write_puf(path, year, rows):
+    header = "CASEID\tOPERYR\tAGE\tCPT\tOPTIME\tIMMUNO_CAT"
+    path.write_text("\n".join([header, *rows]).replace("{y}", str(year)))
+
+
+def test_build_end_to_end(tmp_path):
+    """Build two synthetic years and check the result can be queried."""
+    _write_puf(tmp_path / "acs_nsqip_puf21.txt", 2021,
+               ["1\t{y}\t90+\t69930\t120\tA, B", "2\t{y}\t45\t69930\t-99\t"])
+    _write_puf(tmp_path / "acs_nsqip_puf22.txt", 2022,
+               ["3\t{y}\t60\t42415\t95.5\tNULL"])
+
+    result = nsqip_tools.build_parquet_dataset(tmp_path)
+
+    df = nsqip_tools.load_data(result["parquet_dir"]).sort("CASEID").collect()
+    assert df["AGE_AS_INT"].to_list() == [90, 45, 60]
+    assert df["OPTIME"].to_list() == [120.0, None, 95.5]
+    assert df["ALL_CPT_CODES"].to_list() == [["69930"], ["69930"], ["42415"]]
+    assert "WORK_RVU_TOTAL" not in df.columns
+    assert "HAS_FREE_FLAP" not in df.columns
+    assert result["dictionary"].exists()
+    assert "Transforming adult_2021.parquet" in result["log"].read_text()
+
+
+def test_build_fails_when_a_year_fails(tmp_path):
+    """A year that cannot be converted must not be skipped quietly."""
+    _write_puf(tmp_path / "acs_nsqip_puf21.txt", 2021, ["1\t{y}\t45\t69930\t1\t"])
+    _write_puf(tmp_path / "acs_nsqip_puf21_copy.txt", 2021,
+               ["2\t{y}\t45\t69930\t1\t"])
+    with pytest.raises(RuntimeError, match="1 of 2 files failed.*puf21_copy"):
+        nsqip_tools.build_parquet_dataset(tmp_path)

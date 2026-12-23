@@ -163,18 +163,6 @@ def validate_transformations(data_path):
         else:
             print("✗ RACE_COMBINED column missing")
 
-        # Check WORK_RVU_TOTAL (adult only)
-        print("\nWork RVU total:")
-        if "WORK_RVU_TOTAL" in sample.columns:
-            rvu_stats = sample.select(
-                pl.col("WORK_RVU_TOTAL").min().alias("min"),
-                pl.col("WORK_RVU_TOTAL").max().alias("max"),
-                pl.col("WORK_RVU_TOTAL").mean().alias("mean")
-            ).row(0, named=True)
-            print(f"✓ WORK_RVU_TOTAL present (min={rvu_stats['min']:.2f}, max={rvu_stats['max']:.2f}, mean={rvu_stats['mean']:.2f})")
-        else:
-            print("✗ WORK_RVU_TOTAL column missing")
-
         return True
     except Exception as e:
         print(f"✗ Error validating transformations: {type(e).__name__}: {e}")

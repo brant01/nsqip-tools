@@ -1,6 +1,7 @@
 """Transformation functions for NSQIP data using Polars."""
 import json
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 
 import polars as pl
@@ -23,6 +24,9 @@ from ..constants import (
 
 logger = logging.getLogger(__name__)
 
+# Columns read at once when choosing types, to limit memory on wide files
+_SCHEMA_BATCH_SIZE = 25
+
 
 def apply_transformations(parquet_dir: Path, dataset_type: str, memory_limit: str) -> None:
     """Apply all standard transformations to parquet files.
@@ -35,7 +39,7 @@ def apply_transformations(parquet_dir: Path, dataset_type: str, memory_limit: st
     logger.info(f"Applying transformations to parquet files in {parquet_dir}")
 
     # First, determine global schema by examining all files
-    parquet_files = [f for f in parquet_dir.glob("*.parquet") if f.name != "metadata.json"]
+    parquet_files = sorted(parquet_dir.glob("*.parquet"))
     logger.info("Determining global schema for consistent data types...")
     global_schema = determine_global_schema(parquet_files)
     logger.info(f"Global schema determined for {len(global_schema)} numeric columns")
@@ -55,11 +59,6 @@ def apply_transformations(parquet_dir: Path, dataset_type: str, memory_limit: st
         df = split_comma_separated_columns(df)
         df = combine_race_columns(df)
 
-        # Dataset-specific transformations
-        if dataset_type == "adult":
-            df = add_work_rvu_columns(df)
-            df = add_free_flap_indicators(df)
-
         # Write back to parquet
         df.write_parquet(parquet_file)
         logger.info(f"Completed transformations for {parquet_file.name}")
@@ -70,7 +69,7 @@ def apply_transformations(parquet_dir: Path, dataset_type: str, memory_limit: st
         metadata = json.load(f)
 
     metadata["transformations_applied"] = True
-    metadata["transformation_version"] = "2.0"
+    metadata["transformation_version"] = "3.0"
 
     with open(metadata_path, 'w') as f:
         json.dump(metadata, f, indent=2)
@@ -91,72 +90,65 @@ def apply_transformations(parquet_dir: Path, dataset_type: str, memory_limit: st
         json.dump(metadata, f, indent=2)
 
 
-def determine_global_schema(parquet_files: list[Path]) -> dict[str, pl.DataType]:
-    """Determine optimal data types for each column by examining all parquet files.
-    
+def determine_global_schema(
+    parquet_files: list[Path],
+) -> dict[str, type[pl.DataType]]:
+    """Find the numeric type, if any, that fits each column in every file.
+
+    Every value is checked, not a sample, so a column gets the same type in all
+    years. Columns with any non-numeric value, and columns that are empty in
+    every file, stay as strings and are left out of the result.
+
     Args:
         parquet_files: List of parquet files to analyze
-        
+
     Returns:
-        Dictionary mapping column names to optimal data types
+        Dictionary mapping column names to Int64 or Float64
     """
-    logger = logging.getLogger(__name__)
-    column_samples = {}
+    # Per column: number of values, and how many fail to parse as each type
+    totals: dict[str, list[int]] = {}
 
-    # Collect samples from all files
     for parquet_file in parquet_files:
-        try:
-            df = pl.scan_parquet(parquet_file)
-            # Get a larger sample for better type inference
-            sample_df = df.head(5000).collect()
+        lf = pl.scan_parquet(parquet_file)
+        columns = [
+            name
+            for name, dtype in lf.collect_schema().items()
+            if name not in NEVER_NUMERIC and (dtype == pl.String or dtype.is_numeric())
+        ]
+        counts: dict[str, int] = {}
+        for start in range(0, len(columns), _SCHEMA_BATCH_SIZE):
+            exprs = []
+            for col in columns[start : start + _SCHEMA_BATCH_SIZE]:
+                text = _blank_to_null(col)
+                exprs += [
+                    text.count().alias(f"{col}|n"),
+                    text.cast(pl.Int64, strict=False).count().alias(f"{col}|int"),
+                    text.cast(pl.Float64, strict=False).count().alias(f"{col}|float"),
+                ]
+            counts |= lf.select(exprs).collect().row(0, named=True)
 
-            for col in sample_df.columns:
-                if col in NEVER_NUMERIC:
-                    continue
+        for col in columns:
+            n = counts[f"{col}|n"]
+            running = totals.setdefault(col, [0, 0, 0])
+            running[0] += n
+            running[1] += n - counts[f"{col}|int"]
+            running[2] += n - counts[f"{col}|float"]
 
-                if col not in column_samples:
-                    column_samples[col] = []
-
-                # Get non-null values from this file
-                non_null = sample_df[col].drop_nulls()
-                if len(non_null) > 0:
-                    column_samples[col].extend(non_null.to_list())
-        except Exception as e:
-            logger.warning(f"Could not sample from {parquet_file}: {e}")
-
-    # Determine best type for each column based on all samples
-    global_schema = {}
-    for col, samples in column_samples.items():
-        if not samples:
+    schema: dict[str, type[pl.DataType]] = {}
+    for col, (n, not_int, not_float) in totals.items():
+        if n == 0:
             continue
+        if not_int == 0:
+            schema[col] = pl.Int64
+        elif not_float == 0:
+            schema[col] = pl.Float64
+    return schema
 
-        # Create a series with all samples to test type conversion
-        test_series = pl.Series(samples)
 
-        # Clean whitespace-only strings
-        test_series = test_series.map_elements(
-            lambda x: None if isinstance(x, str) and x.strip() == "" else x,
-            return_dtype=pl.Utf8
-        ).drop_nulls()
-
-        if len(test_series) == 0:
-            continue
-
-        # Try integer first, then float
-        try:
-            test_series.cast(pl.Int64, strict=True)
-            global_schema[col] = pl.Int64
-            logger.debug(f"Global schema: {col} -> Int64")
-        except Exception:
-            try:
-                test_series.cast(pl.Float64, strict=True)
-                global_schema[col] = pl.Float64
-                logger.debug(f"Global schema: {col} -> Float64")
-            except Exception:
-                # Keep as string
-                pass
-
-    return global_schema
+def _blank_to_null(col: str) -> pl.Expr:
+    """Column as stripped text, with empty strings as null."""
+    text = pl.col(col).cast(pl.String).str.strip_chars()
+    return pl.when(text != "").then(text)
 
 
 def validate_schema_consistency(parquet_files: list[Path]) -> bool:
@@ -217,64 +209,29 @@ def validate_schema_consistency(parquet_files: list[Path]) -> bool:
     return True
 
 
-def convert_numeric_columns(df: pl.DataFrame, global_schema: dict[str, pl.DataType] | None = None) -> pl.DataFrame:
-    """Convert columns that contain numeric data to appropriate numeric types.
-    
+def convert_numeric_columns(
+    df: pl.DataFrame, global_schema: Mapping[str, type[pl.DataType]]
+) -> pl.DataFrame:
+    """Cast columns to the numeric types found by ``determine_global_schema``.
+
     Args:
         df: Input DataFrame
-        global_schema: Optional dictionary of column names to target data types
-        
+        global_schema: Column names mapped to target data types
+
     Returns:
         DataFrame with numeric columns converted
+
+    Raises:
+        polars.exceptions.InvalidOperationError: If a value does not fit the
+            target type. The cast is strict so that no value is lost silently.
     """
-    if global_schema:
-        # Use predefined global schema for consistency
-        for col in df.columns:
-            if col in global_schema and col not in NEVER_NUMERIC:
-                try:
-                    target_type = global_schema[col]
-                    df = df.with_columns(pl.col(col).cast(target_type))
-                    logger.debug(f"Converted {col} to {target_type} using global schema")
-                except Exception as e:
-                    logger.warning(f"Failed to convert {col} to {target_type}: {e}")
-        return df
-
-    # Fallback to original sample-based approach
-    for col in df.columns:
-        if col in NEVER_NUMERIC:
-            continue
-
-        # Try to convert to numeric
-        try:
-            # Check if column contains numeric data by trying to cast a sample
-            sample = df[col].drop_nulls().head(1000)
-            if len(sample) > 0:
-                # First, clean any remaining whitespace-only values that weren't caught as nulls
-                df = df.with_columns(
-                    pl.col(col).map_elements(
-                        lambda x: None if isinstance(x, str) and x.strip() == "" else x,
-                        return_dtype=pl.Utf8
-                    )
-                )
-
-                # Try integer first
-                try:
-                    _ = sample.cast(pl.Int64, strict=True)
-                    df = df.with_columns(pl.col(col).cast(pl.Int64))
-                    logger.debug(f"Converted {col} to Int64")
-                except Exception:
-                    # Try float
-                    try:
-                        _ = sample.cast(pl.Float64, strict=True)
-                        df = df.with_columns(pl.col(col).cast(pl.Float64))
-                        logger.debug(f"Converted {col} to Float64")
-                    except Exception:
-                        # Keep as string
-                        pass
-        except Exception as e:
-            logger.debug(f"Could not convert {col}: {e}")
-
-    return df
+    return df.with_columns(
+        [
+            _blank_to_null(col).cast(dtype, strict=True).alias(col)
+            for col, dtype in global_schema.items()
+            if col in df.columns and col not in NEVER_NUMERIC
+        ]
+    )
 
 
 def process_age_columns(df: pl.DataFrame) -> pl.DataFrame:
@@ -289,17 +246,15 @@ def process_age_columns(df: pl.DataFrame) -> pl.DataFrame:
     if AGE_FIELD not in df.columns:
         return df
 
-    # Add integer age column
+    # AGE is numeric when a file has no "90+" values
+    age = pl.col(AGE_FIELD).cast(pl.String)
+    is_90_plus = age == AGE_NINETY_PLUS
     df = df.with_columns(
-        pl.when(pl.col(AGE_FIELD) == AGE_NINETY_PLUS)
+        pl.when(is_90_plus)
         .then(90)
-        .otherwise(pl.col(AGE_FIELD).cast(pl.Int64, strict=False))
-        .alias(AGE_AS_INT_FIELD)
-    )
-
-    # Add 90+ indicator
-    df = df.with_columns(
-        (pl.col(AGE_FIELD) == AGE_NINETY_PLUS).alias(AGE_IS_90_PLUS_FIELD)
+        .otherwise(age.cast(pl.Int64, strict=False))
+        .alias(AGE_AS_INT_FIELD),
+        is_90_plus.alias(AGE_IS_90_PLUS_FIELD),
     )
 
     logger.info(f"Added {AGE_AS_INT_FIELD} and {AGE_IS_90_PLUS_FIELD} columns")
@@ -408,44 +363,5 @@ def combine_race_columns(df: pl.DataFrame) -> pl.DataFrame:
     else:
         df = df.with_columns(pl.col(RACE_FIELD).alias(RACE_COMBINED_FIELD))
         logger.info(f"Created {RACE_COMBINED_FIELD} from {RACE_FIELD}")
-
-    return df
-
-
-def add_work_rvu_columns(df: pl.DataFrame) -> pl.DataFrame:
-    """Add work RVU total column (placeholder for adult dataset).
-    
-    Args:
-        df: Input DataFrame
-        
-    Returns:
-        DataFrame with work RVU columns
-    """
-    # This is a placeholder - actual RVU calculation would need proper mapping
-    if "CPT" in df.columns:
-        df = df.with_columns(
-            pl.lit(0.0).alias("WORK_RVU_TOTAL")
-        )
-        logger.info("Added WORK_RVU_TOTAL column (placeholder)")
-
-    return df
-
-
-def add_free_flap_indicators(df: pl.DataFrame) -> pl.DataFrame:
-    """Add free flap indicator columns (placeholder for adult dataset).
-    
-    Args:
-        df: Input DataFrame
-        
-    Returns:
-        DataFrame with free flap indicators
-    """
-    # This is a placeholder - actual free flap detection would need CPT code lists
-    if ALL_CPT_CODES_FIELD in df.columns:
-        df = df.with_columns([
-            pl.lit(False).alias("HAS_FREE_FLAP"),
-            pl.lit(False).alias("HAS_ANY_FLAP"),
-        ])
-        logger.info("Added free flap indicator columns (placeholder)")
 
     return df

@@ -144,7 +144,7 @@ class NSQIPQuery:
             all_columns.update(schema.names())
 
         # Determine the "best" data type for each column across all files
-        column_types = {}
+        column_types: dict[str, pl.DataType | type[pl.DataType]] = {}
         for col_name in all_columns:
             types_for_column = []
             for schema in schemas:
@@ -527,7 +527,7 @@ class NSQIPQuery:
         # If it's a method that returns a LazyFrame, wrap it to return NSQIPQuery
         if callable(attr):
 
-            def wrapper(*args, **kwargs):
+            def wrapper(*args: Any, **kwargs: Any) -> Any:
                 result = attr(*args, **kwargs)
                 if isinstance(result, pl.LazyFrame):
                     # Create a new NSQIPQuery with the modified LazyFrame

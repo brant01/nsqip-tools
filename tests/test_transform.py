@@ -9,7 +9,6 @@ import polars as pl
 import pytest
 
 from nsqip_tools._internal.transform import (
-    add_work_rvu_columns,
     combine_race_columns,
     convert_numeric_columns,
     create_cpt_array,
@@ -79,12 +78,13 @@ class TestConvertNumericColumns:
 
         result = convert_numeric_columns(df, schema)
 
-        # Function may fail to convert due to empty string, that's expected behavior
-        # Check that it at least attempted the conversion
-        assert "numbers" in result.columns
-        values = result["numbers"].to_list()
-        # Some values might be converted successfully
-        assert any(isinstance(v, (int, type(None))) for v in values)
+        assert result["numbers"].to_list() == [10, None, 30, None]
+
+    def test_never_drops_a_value_silently(self):
+        """A value that does not fit the schema raises instead of becoming null."""
+        df = pl.DataFrame({"x": ["1", "2.5"]})
+        with pytest.raises(pl.exceptions.InvalidOperationError):
+            convert_numeric_columns(df, {"x": pl.Int64})
 
 
 @pytest.mark.unit
@@ -213,6 +213,13 @@ class TestCreateDiagnosisArray:
         assert "K36" in diag_arrays[2]
 
 
+    def test_excludes_readmission_diagnoses(self):
+        """Readmission codes do not describe the index operation."""
+        df = pl.DataFrame({"PODIAG10": ["H71.90"], "READMUNRELICD101": ["J18.9"]})
+        result = create_diagnosis_array(df)
+        assert result["ALL_DIAGNOSIS_CODES"].to_list() == [["H71.90"]]
+
+
 @pytest.mark.unit
 class TestCombineRaceColumns:
     """Test race column combination."""
@@ -263,40 +270,6 @@ class TestCombineRaceColumns:
 
 
 @pytest.mark.unit
-class TestAddWorkRvuColumns:
-    """Test work RVU column addition."""
-
-    def test_calculates_work_rvu_total(self):
-        """Test calculation of WORK_RVU_TOTAL."""
-        df = pl.DataFrame({
-            "WORKRVU": ["10.5", "15.0", None],
-            "CONWRVU1": ["2.5", None, "5.0"],
-            "CONWRVU2": [None, "3.5", "2.0"],
-            "OTHERWRVU1": ["1.0", "2.0", None],
-        })
-
-        result = add_work_rvu_columns(df)
-
-        # Function should add WORK_RVU_TOTAL when RVU columns exist
-        # Check that it doesn't crash and processes the data
-        assert len(result) == 3
-        assert all(col in result.columns for col in ["WORKRVU", "CONWRVU1", "CONWRVU2", "OTHERWRVU1"])
-
-    def test_handles_missing_rvu_columns(self):
-        """Test behavior when no RVU columns exist."""
-        df = pl.DataFrame({
-            "other_col": ["A", "B", "C"]
-        })
-
-        result = add_work_rvu_columns(df)
-
-        # Function may not add WORK_RVU_TOTAL if no RVU columns found
-        # Just check that it doesn't crash
-        assert len(result) == 3
-        assert "other_col" in result.columns
-
-
-@pytest.mark.unit
 class TestDetermineGlobalSchema:
     """Test global schema determination."""
 
@@ -327,6 +300,32 @@ class TestDetermineGlobalSchema:
         assert "id" in schema
         assert "score" in schema
         assert "text" not in schema  # Should not be considered numeric
+
+    def test_uses_every_value_in_every_file(self, tmp_path):
+        """Late decimals or text, and years where a column is empty."""
+        n = 6000  # beyond the 5,000-row sample used before 0.5.0
+        first = pl.DataFrame({
+            "late_float": ["1"] * n + ["2.5"],
+            "late_text": ["1"] * n + ["x"],
+            "one_year_only": ["3"] * (n + 1),
+            "always_empty": [None] * (n + 1),
+        }, schema_overrides={"always_empty": pl.String})
+        second = pl.DataFrame({
+            "late_float": ["1"],
+            "late_text": ["1"],
+            "one_year_only": [None],
+            "always_empty": [None],
+        }, schema_overrides={"one_year_only": pl.String, "always_empty": pl.String})
+        files = [tmp_path / "a.parquet", tmp_path / "b.parquet"]
+        first.write_parquet(files[0])
+        second.write_parquet(files[1])
+
+        schema = determine_global_schema(files)
+
+        assert schema == {"late_float": pl.Float64, "one_year_only": pl.Int64}
+        for file in files:
+            convert_numeric_columns(pl.read_parquet(file), schema).write_parquet(file)
+        assert validate_schema_consistency(files)
 
 
 @pytest.mark.unit

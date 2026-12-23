@@ -5,6 +5,8 @@ National Surgical Quality Improvement Program (NSQIP) data using Polars
 and parquet datasets.
 """
 
+from importlib.metadata import PackageNotFoundError, version
+
 from ._internal.memory_utils import get_memory_info, get_recommended_memory_limit
 from .analysis import (
     calculate_bmi,
@@ -48,13 +50,6 @@ __all__ = [
 ]
 
 try:
-    from importlib.metadata import version
-
     __version__ = version("nsqip-tools")
-except ImportError:
-    # Fallback for Python < 3.8
-    from importlib_metadata import version
-
-    __version__ = version("nsqip-tools")
-except Exception:
+except PackageNotFoundError:
     __version__ = "unknown"

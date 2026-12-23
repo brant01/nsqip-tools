@@ -116,8 +116,8 @@ def calculate_composite_ssi(
 def _any_positive(columns: list[str], negative: str) -> pl.Expr:
     """True if any column holds something other than ``negative``.
 
-    Missing values count as "not positive". Occurrences are matched on "not negative" because NSQIP has reworded several
-    positive labels between years.
+    Missing values count as "not positive". Occurrences are matched on "not
+    negative" because NSQIP has reworded several positive labels between years.
     """
     return pl.any_horizontal(
         [(pl.col(c) != negative).fill_null(False) for c in columns]
