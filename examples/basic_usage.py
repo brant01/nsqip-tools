@@ -62,7 +62,7 @@ def query_examples():
                     .filter(pl.col("AGE_AS_INT").is_not_null())
                     .group_by(["CPT", "OPERYR"])
                     .agg([
-                        pl.count().alias("n_cases"),
+                        pl.len().alias("n_cases"),
                         pl.col("AGE_AS_INT").mean().alias("mean_age"),
                         pl.col("AGE_AS_INT").median().alias("median_age"),
                     ])
@@ -83,7 +83,7 @@ def query_examples():
     print("\nExample 5: Demographics only")
     demographics = (nsqip_tools.load_data(dataset_path)
                    .filter_by_year([2021])
-                   .select_demographics()
+                   .select(["CASEID", "AGE_AS_INT", "SEX", "RACE_COMBINED"])
                    .sample(n=1000))
     print(f"Demographic sample: {demographics.shape}")
 
@@ -108,7 +108,7 @@ def data_dictionary_example():
     generator.generate_csv("data_dictionary.csv")
     generator.generate_html("data_dictionary.html")
 
-    print("Data dictionaries generated in CSV, Excel, and HTML formats")
+    print("Data dictionaries generated in CSV and HTML formats")
 
 
 def network_drive_example():

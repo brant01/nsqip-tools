@@ -16,7 +16,7 @@
 - Use `AGE_IS_90_PLUS` flag for accurate 90+ identification
 
 ## Query API Pattern
-- `NSQIPQuery` returns `self` from filter methods (fluent interface)
+- `NSQIPQuery` filter methods return a new query; they never modify the original
 - Delegate unknown attributes to underlying LazyFrame via `__getattr__`
 - Internal attribute is `_lf` (idiomatic Polars convention)
 - Use `collect()` only at the end of a query chain

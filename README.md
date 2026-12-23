@@ -9,10 +9,10 @@ A Python package for working with National Surgical Quality Improvement Program 
 ## Features
 
 - **Data Ingestion** -- Convert NSQIP tab-delimited text files to parquet format
-- **Automatic Transformations** -- Age handling, CPT/diagnosis arrays, race combination, work RVU
+- **Automatic Transformations** -- Age handling, CPT/diagnosis arrays, race combination
 - **Analysis Functions** -- Composite SSI, serious morbidity, age groups, BMI, ASA cleaning, outcome summaries
 - **Efficient Querying** -- Fluent API to filter by CPT codes, diagnosis codes, years, age, and elective status
-- **Data Dictionary** -- Auto-generate data dictionaries in CSV, Excel, and HTML
+- **Data Dictionary** -- Auto-generate data dictionaries in CSV, JSON, and HTML
 - **Memory Efficient** -- Automatic memory detection, lazy evaluation, streaming support
 - **Type Safe** -- Full type hints, supports both adult and pediatric datasets
 
@@ -100,23 +100,30 @@ All functions auto-detect adult vs pediatric datasets and preserve DataFrame/Laz
 | Function | Description | Adds Column |
 |----------|-------------|-------------|
 | `calculate_composite_ssi(df)` | Binary indicator from SUPINFEC, WNDINFD, ORGSPCSSI | `ANY_SSI` |
-| `calculate_serious_morbidity(df)` | Composite of deep SSI, organ space SSI, pneumonia, reoperation, etc. | `SERIOUS_MORBIDITY` |
+| `calculate_serious_morbidity(df)` | ACS risk calculator "serious complication" composite | `SERIOUS_MORBIDITY` |
 | `create_age_groups(df)` | Standard age categories (customizable bins) | `AGE_GROUP` |
 | `clean_asa_class(df)` | Extract numeric 1-5 from ASA text | `ASA_SIMPLE` |
 | `calculate_bmi(df)` | BMI from HEIGHT (in) and WEIGHT (lbs) | `BMI` |
 | `standardize_sex(df)` | Normalize to M/F | `SEX_STANDARD` |
 | `get_surgery_year(df)` | Integer year from OPERYR/ADMYR | `SURGERY_YEAR` |
 | `filter_by_age(df, min_age, max_age)` | Filter by age range in years | -- |
-| `filter_elective_cases(df)` | Remove emergency cases | -- |
+| `filter_elective_cases(df)` | Keep elective cases (excludes urgent and emergency) | -- |
 | `detect_dataset_type(df)` | Returns `"adult"` or `"pediatric"` | -- |
 | `create_outcome_summary(df)` | Summary table with counts and rates | -- |
 | `export_for_stats(df, path)` | Export CSV/Parquet with binary outcomes | -- |
+
+### Comparing years
+
+NSQIP definitions change over time. Two that affect these functions in adult data:
+
+- **Renal insufficiency** (`RENAINSF`) is blank in 2021 and uses a broader definition from 2022. `calculate_serious_morbidity()` warns about this; pass `include_renal=False` for trends.
+- **Elective status** comes from `CASETYPE` (2021 on), `ELECTSURG` (2011-2020) or `EMERGNCY` (before 2011, when only "not an emergency" is known).
 
 ## Query API
 
 ### Filter Methods
 
-All filter methods return `self` for chaining:
+Filter methods can be chained. Each returns a new query and leaves the original unchanged:
 
 ```python
 query = (nsqip_tools.load_data(path)
@@ -150,7 +157,7 @@ result = (nsqip_tools.load_data(path)
           .select(["CASEID", "AGE_AS_INT", "CPT"])
           .filter(pl.col("AGE_AS_INT") > 50)
           .group_by("CPT")
-          .agg(pl.count())
+          .agg(pl.len())
           .collect())
 ```
 
@@ -163,7 +170,6 @@ result = (nsqip_tools.load_data(path)
 3. **CPT Array** -- All CPT columns combined into `ALL_CPT_CODES` list column
 4. **Diagnosis Array** -- All diagnosis columns combined into `ALL_DIAGNOSIS_CODES` list column
 5. **Race Combination** -- `RACE` and `RACE_NEW` merged into `RACE_COMBINED`
-6. **Work RVU** -- `WORK_RVU_TOTAL` calculated from work RVU columns (adult only)
 
 ## Configuration
 
@@ -184,7 +190,7 @@ mem = nsqip_tools.get_memory_info()
 print(f"Available: {mem['available']}")
 
 # Stream large datasets
-df = query.collect(streaming=True)
+df = query.collect(engine="streaming")
 
 # Explore before committing to full collection
 info = query.describe()
