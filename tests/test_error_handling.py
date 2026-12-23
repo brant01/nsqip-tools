@@ -144,22 +144,18 @@ class TestQueryErrorHandling:
         result = query.filter_by_year([2020, 1999]).count()
         assert result == 1
 
-    def test_missing_required_columns(self, tmp_path):
-        """Test handling when required columns are missing."""
-        # Dataset missing ALL_CPT_CODES column
-        df = pl.DataFrame({
-            "CASEID": ["1", "2"],
-            "CPT": ["12345", "67890"]
-        })
-
+    def test_missing_cpt_array(self, tmp_path):
+        """Without ALL_CPT_CODES the individual CPT columns are searched."""
         parquet_file = tmp_path / "test.parquet"
-        df.write_parquet(parquet_file)
+        pl.DataFrame({"CPT": ["12345", "67890"]}).write_parquet(parquet_file)
+        assert nsqip_tools.load_data(parquet_file).filter_by_cpt("12345").count() == 1
 
-        query = nsqip_tools.load_data(parquet_file)
-
-        # Should handle gracefully when ALL_CPT_CODES is missing
-        with pytest.raises((KeyError, Exception)):
-            query.filter_by_cpt(["12345"]).count()
+    def test_no_cpt_columns(self, tmp_path):
+        """Filtering by CPT without any CPT column is an error."""
+        parquet_file = tmp_path / "test.parquet"
+        pl.DataFrame({"CASEID": ["1"]}).write_parquet(parquet_file)
+        with pytest.raises(ValueError, match="No CPT columns found"):
+            nsqip_tools.load_data(parquet_file).filter_by_cpt("12345")
 
     def test_empty_dataset(self, tmp_path):
         """Test handling of empty datasets."""
@@ -183,61 +179,24 @@ class TestQueryErrorHandling:
 class TestIngestErrorHandling:
     """Test error handling in the ingest module."""
 
-    def test_corrupted_text_file(self, tmp_path):
-        """Test handling of corrupted text files."""
-        # Create file with inconsistent columns
-        corrupted_file = tmp_path / "corrupted.txt"
-        corrupted_file.write_text(
-            "col1\tcol2\tcol3\n"
-            "val1\tval2\tval3\n"
-            "val4\tval5\n"  # Missing column
-            "val6\tval7\tval8\tval9\n"  # Extra column
-        )
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b"",
+            b"col1\tcol2\nval1\tval2\nval3\tval4\tval5\n",  # extra field
+        ],
+    )
+    def test_unreadable_text_file(self, tmp_path, content):
+        """An empty or malformed file is reported, not skipped."""
+        (tmp_path / "bad.txt").write_bytes(content)
+        with pytest.raises((RuntimeError, pl.exceptions.PolarsError)):
+            create_parquet_from_text(tmp_path, tmp_path / "out")
 
-        output_file = tmp_path / "output.parquet"
-
-        # Should handle gracefully or raise appropriate error
-        try:
-            create_parquet_from_text([corrupted_file], output_file)
-        except Exception as e:
-            # Should be a descriptive error
-            assert any(word in str(e).lower() for word in
-                      ["column", "parse", "format", "inconsistent"])
-
-    def test_empty_text_file(self, tmp_path):
-        """Test handling of empty text files."""
-        empty_file = tmp_path / "empty.txt"
-        empty_file.write_text("")
-
-        output_file = tmp_path / "output.parquet"
-
-        with pytest.raises(ValueError, match="empty|no data"):
-            create_parquet_from_text([empty_file], output_file)
-
-    def test_binary_file_as_text(self, tmp_path):
-        """Test handling when binary file is treated as text."""
-        # Create a binary file with .txt extension
-        binary_file = tmp_path / "binary.txt"
-        with open(binary_file, "wb") as f:
-            f.write(b"\x00\x01\x02\x03\x04\x05")
-
-        output_file = tmp_path / "output.parquet"
-
-        # Should handle gracefully or raise appropriate error
-        with pytest.raises(Exception):
-            create_parquet_from_text([binary_file], output_file)
-
-    def test_extremely_large_file(self, tmp_path):
-        """Test memory limits with simulated large files."""
-        # We can't create truly large files in tests, but we can mock
-        large_file = tmp_path / "large.txt"
-        large_file.write_text("col1\tcol2\n" + "val1\tval2\n" * 1000)
-
-        output_file = tmp_path / "output.parquet"
-
-        # Should work with reasonable size
-        create_parquet_from_text([large_file], output_file)
-        assert output_file.exists()
+    def test_row_count_preserved(self, tmp_path):
+        """Every data row reaches the parquet file."""
+        (tmp_path / "a.txt").write_text("col1\tcol2\n" + "val1\tval2\n" * 1000)
+        out = create_parquet_from_text(tmp_path, tmp_path / "out")
+        assert pl.read_parquet(out / "a.parquet").height == 1000
 
 
 class TestTransformErrorHandling:
@@ -307,9 +266,8 @@ class TestDataDictionaryErrorHandling:
         fake_parquet = tmp_path / "fake.parquet"
         fake_parquet.write_text("not a parquet file")
 
-        with pytest.raises(ValueError, match="No parquet files found|parquet"):
-            # This should fail during initialization or column analysis
-            generator = DataDictionaryGenerator(tmp_path)
+        with pytest.raises(pl.exceptions.ComputeError):
+            DataDictionaryGenerator(tmp_path)
 
     def test_write_permission_error(self, tmp_path):
         """Test handling of write permission errors."""
@@ -377,19 +335,14 @@ class TestNetworkAndConcurrencyErrors:
 class TestResourceExhaustionErrors:
     """Test handling of resource exhaustion scenarios."""
 
-    @patch('nsqip_tools._internal.memory_utils.get_memory_info')
-    def test_low_memory_handling(self, mock_memory_info):
-        """Test handling when system is low on memory."""
-        # Mock very low available memory
-        mock_memory_info.return_value = {
-            "available": "100 MB",
-            "total": "1 GB",
-            "recommended_limit": "80 MB"
-        }
-
-        # Should handle gracefully and provide appropriate limits
-        info = nsqip_tools.get_memory_info()
-        assert info["recommended_limit"] == "80 MB"
+    def test_low_memory_handling(self):
+        """The recommended limit never drops below 1 GB."""
+        utils = "nsqip_tools._internal.memory_utils"
+        with (
+            patch(f"{utils}.get_total_memory", return_value=1024**3),
+            patch(f"{utils}.get_available_memory", return_value=100 * 1024**2),
+        ):
+            assert nsqip_tools.get_recommended_memory_limit() == "1GB"
 
     def test_disk_space_exhaustion(self, tmp_path):
         """Test handling when disk space is exhausted."""

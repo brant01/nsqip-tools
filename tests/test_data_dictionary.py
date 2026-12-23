@@ -79,43 +79,26 @@ class TestDataDictionaryGenerator:
         expected_columns = {"id", "category", "value", "flag", "empty_col", "OPERYR"}
         assert set(columns) == expected_columns
 
-    def test_analyze_column(self, sample_parquet_data):
-        """Test column analysis."""
-        generator = DataDictionaryGenerator(sample_parquet_data)
+    def test_column_summaries(self, sample_parquet_data):
+        """Test counts and types for ordinary and empty columns."""
+        generator = DataDictionaryGenerator(sample_parquet_data, batch_size=1)
+        rows = {r["Column Name"]: r for r in generator._generate_column_summaries_batch()}
 
-        # Test numeric column
-        stats = generator._analyze_column("value")
+        assert rows["value"]["Null Count"] == 1
+        assert rows["value"]["Non-Null Count"] == 5
+        assert rows["category"]["Null Count"] == 0
+        assert "A (3)" in rows["category"]["Top Values"]
+        assert rows["empty_col"]["Null Percentage"] == "100.00%"
+        assert rows["value"]["Active"] == "No"  # empty in 2022, the latest year
 
-        assert stats["column_name"] == "value"
-        assert stats["data_type"] in ["Utf8", "String"]  # Raw data is string
-        assert stats["total_rows"] == 6
-        assert stats["null_count"] == 1
-        assert stats["null_percentage"] > 0
-
-    def test_analyze_categorical_column(self, sample_parquet_data):
-        """Test analysis of categorical column."""
-        generator = DataDictionaryGenerator(sample_parquet_data)
-
-        stats = generator._analyze_column("category")
-
-        assert stats["column_name"] == "category"
-        assert stats["null_count"] == 0
-        assert "value_counts" in stats
-
-        # Should have top values
-        value_counts = stats["value_counts"]
-        assert "A" in value_counts
-        assert "B" in value_counts
-
-    def test_analyze_empty_column(self, sample_parquet_data):
-        """Test analysis of completely null column."""
-        generator = DataDictionaryGenerator(sample_parquet_data)
-
-        stats = generator._analyze_column("empty_col")
-
-        assert stats["column_name"] == "empty_col"
-        assert stats["null_count"] == 6
-        assert stats["null_percentage"] == 100.0
+    def test_files_with_different_column_order(self, tmp_path):
+        """Column order differed between files in a real build and broke this."""
+        pl.DataFrame({"OPERYR": ["2020"], "X": [1]}).write_parquet(tmp_path / "a.parquet")
+        pl.DataFrame({"X": [2.5], "OPERYR": ["2021"]}).write_parquet(tmp_path / "b.parquet")
+        generator = DataDictionaryGenerator(tmp_path)
+        generator.generate_csv(tmp_path / "out.csv")
+        row = pl.read_csv(tmp_path / "out.csv").filter(pl.col("Column Name") == "X")
+        assert row["Max"][0] == 2.5
 
     def test_generate_csv(self, sample_parquet_data, tmp_path):
         """Test CSV generation."""
@@ -128,9 +111,9 @@ class TestDataDictionaryGenerator:
 
         # Read and verify CSV structure
         df = pl.read_csv(csv_path)
-        assert "column_name" in df.columns
-        assert "data_type" in df.columns
-        assert "null_count" in df.columns
+        assert "Column Name" in df.columns
+        assert "Data Type" in df.columns
+        assert "Null Count" in df.columns
         assert len(df) == 6  # Should have all columns
 
     def test_generate_json(self, sample_parquet_data, tmp_path):
@@ -152,9 +135,9 @@ class TestDataDictionaryGenerator:
 
         # Check column structure
         column = data["columns"][0]
-        assert "column_name" in column
-        assert "data_type" in column
-        assert "statistics" in column
+        assert "Column Name" in column
+        assert "Data Type" in column
+        assert "Null Count" in column
 
     def test_generate_html(self, sample_parquet_data, tmp_path):
         """Test HTML generation."""
@@ -170,9 +153,9 @@ class TestDataDictionaryGenerator:
             html_content = f.read()
 
         assert "<html>" in html_content
-        assert "<table>" in html_content
-        assert "column_name" in html_content
-        assert "data_type" in html_content
+        assert "<table" in html_content
+        assert "Column Name" in html_content
+        assert "empty_col" in html_content
 
 
 class TestGenerateDataDictionary:
@@ -203,12 +186,12 @@ class TestGenerateDataDictionary:
             output_format="csv"
         )
 
-        csv_path = sample_parquet_data / "adult_data_dictionary.csv"
+        csv_path = sample_parquet_data / "test_data_dictionary.csv"
         assert csv_path.exists()
 
         # Should not create other formats
-        json_path = sample_parquet_data / "adult_data_dictionary.json"
-        html_path = sample_parquet_data / "adult_data_dictionary.html"
+        json_path = sample_parquet_data / "test_data_dictionary.json"
+        html_path = sample_parquet_data / "test_data_dictionary.html"
         assert not json_path.exists()
         assert not html_path.exists()
 
@@ -222,12 +205,12 @@ class TestGenerateDataDictionary:
             output_dir=output_dir
         )
 
-        csv_path = output_dir / "adult_data_dictionary.csv"
+        csv_path = output_dir / "test_data_dictionary.csv"
         assert csv_path.exists()
 
     def test_invalid_format(self, sample_parquet_data):
         """Test error handling for invalid format."""
-        with pytest.raises(ValueError, match="Invalid output format"):
+        with pytest.raises(ValueError, match="Unknown format"):
             generate_data_dictionary(
                 sample_parquet_data,
                 output_format="invalid"
@@ -263,20 +246,8 @@ class TestErrorHandling:
         fake_parquet = parquet_dir / "fake.parquet"
         fake_parquet.write_text("not a parquet file")
 
-        # Should handle the error gracefully
-        generator = DataDictionaryGenerator(parquet_dir)
-
-        # Analyzing columns should handle read errors
-        with pytest.raises(Exception):  # Will raise polars error
-            generator._analyze_column("nonexistent")
-
-    def test_memory_efficiency(self, sample_parquet_data):
-        """Test that large datasets are handled efficiently."""
-        generator = DataDictionaryGenerator(sample_parquet_data, batch_size=1)
-
-        # Should work even with very small batch size
-        stats = generator._analyze_column("category")
-        assert stats["column_name"] == "category"
+        with pytest.raises(pl.exceptions.ComputeError):
+            DataDictionaryGenerator(parquet_dir)
 
 
 class TestIntegrationWithRealData:
@@ -292,7 +263,7 @@ class TestIntegrationWithRealData:
 
         # Test basic functionality without creating files
         generator = DataDictionaryGenerator(adult_path)
-        columns = generator._get_all_columns()
+        columns = generator.columns
 
         # Should have expected NSQIP columns
         expected_columns = {"CASEID", "OPERYR", "AGE", "CPT"}
@@ -307,7 +278,7 @@ class TestIntegrationWithRealData:
             pytest.skip("Pediatric NSQIP data not available")
 
         generator = DataDictionaryGenerator(peds_path)
-        columns = generator._get_all_columns()
+        columns = generator.columns
 
         # Should have expected pediatric columns
         expected_columns = {"CASEID", "OPERYR", "CPT"}

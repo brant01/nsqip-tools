@@ -40,16 +40,27 @@ def generate_data_dictionary(
     else:
         output_dir = Path(output_dir)
 
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = output_dir / generator.file_stem
+
     if output_format == "all":
         generator.generate_all_formats(output_dir)
     elif output_format == "csv":
-        generator.generate_csv(output_dir / "adult_data_dictionary.csv")
+        generator.generate_csv(stem.with_suffix(".csv"))
     elif output_format == "json":
-        generator.generate_json(output_dir / "adult_data_dictionary.json")
+        generator.generate_json(stem.with_suffix(".json"))
     elif output_format == "html":
-        generator.generate_html(output_dir / "adult_data_dictionary.html")
+        generator.generate_html(stem.with_suffix(".html"))
     else:
         raise ValueError(f"Unknown format: {output_format}. Use 'csv', 'json', 'html', or 'all'")
+
+
+def _summary_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
+    """Tabulate summaries whose keys and value types differ between columns."""
+    keys = list(dict.fromkeys(key for row in rows for key in row))
+    return pl.DataFrame(
+        {k: [None if row.get(k) is None else str(row[k]) for row in rows] for k in keys}
+    )
 
 
 class DataDictionaryGenerator:
@@ -68,7 +79,7 @@ class DataDictionaryGenerator:
             raise FileNotFoundError(f"Parquet directory not found: {self.parquet_dir}")
 
         # Find parquet files
-        self.parquet_files = list(self.parquet_dir.glob("*.parquet"))
+        self.parquet_files = sorted(self.parquet_dir.glob("*.parquet"))
         if not self.parquet_files:
             raise ValueError(f"No parquet files found in: {self.parquet_dir}")
 
@@ -79,12 +90,7 @@ class DataDictionaryGenerator:
                 self.metadata = json.load(f)
         else:
             self.metadata = {}
-
-        # Get schema from first parquet file
-        first_file = self.parquet_files[0]
-        schema = pl.scan_parquet(first_file).collect_schema()
-        self.columns = list(schema.names())
-        self.dtypes = {name: dtype for name, dtype in schema.items()}
+        self.file_stem = f"{self.metadata.get('dataset_type', 'adult')}_data_dictionary"
 
         # Create lazy frame for full dataset
         lazy_frames = []
@@ -94,21 +100,23 @@ class DataDictionaryGenerator:
         if len(lazy_frames) == 1:
             self.full_data = lazy_frames[0]
         else:
-            self.full_data = pl.concat(lazy_frames, how="vertical_relaxed")
+            # Matches columns by name, so files may differ in column order
+            self.full_data = pl.concat(lazy_frames, how="diagonal_relaxed")
 
-        # Get total rows and years
-        stats = self.full_data.select([
-            pl.len().alias("total_rows"),
-            pl.col("OPERYR").unique().sort()
-        ]).collect()
+        schema = self.full_data.collect_schema()
+        self.columns = list(schema.names())
+        self.dtypes = dict(schema.items())
 
-        self.total_rows = stats["total_rows"][0]
-        self.years = sorted([str(y) for y in stats["OPERYR"].to_list() if y is not None])
+        self.total_rows = self.full_data.select(pl.len()).collect().item()
+        self.years: list[str] = []
+        if "OPERYR" in self.columns:
+            years = self.full_data.select(pl.col("OPERYR").unique()).collect()
+            self.years = sorted(str(y) for y in years["OPERYR"].drop_nulls())
         self.most_recent_year = max(self.years) if self.years else None
 
         # Cache for reusing calculated data
-        self._cached_summaries = None
-        self._cached_year_analysis = None
+        self._cached_summaries: list[dict[str, Any]] | None = None
+        self._cached_year_analysis: dict[str, list[str]] | None = None
 
     def generate_all_formats(self, output_dir: Path) -> None:
         """Generate all formats efficiently by reusing calculated data."""
@@ -122,13 +130,13 @@ class DataDictionaryGenerator:
 
         # Generate all formats from the same data
         print("\nGenerating CSV format...")
-        self._write_csv_from_cache(output_dir / "adult_data_dictionary.csv")
+        self._write_csv_from_cache(output_dir / f"{self.file_stem}.csv")
 
         print("Generating JSON format...")
-        self._write_json_from_cache(output_dir / "adult_data_dictionary.json")
+        self._write_json_from_cache(output_dir / f"{self.file_stem}.json")
 
         print("Generating HTML format...")
-        self._write_html_from_cache(output_dir / "adult_data_dictionary.html")
+        self._write_html_from_cache(output_dir / f"{self.file_stem}.html")
 
     def generate_csv(self, output_path: str | Path) -> None:
         """Generate data dictionary in CSV format."""
@@ -146,7 +154,7 @@ class DataDictionaryGenerator:
             csv_summary.pop("Total Rows", None)
             csv_data.append(csv_summary)
 
-        df = pl.DataFrame(csv_data)
+        df = _summary_frame(csv_data)
         df.write_csv(output_path)
         print(f"CSV saved to: {output_path}")
 
@@ -208,7 +216,7 @@ class DataDictionaryGenerator:
             display_data.append(display_summary)
 
         html_content = self._generate_enhanced_html_content(
-            pl.DataFrame(display_data),
+            _summary_frame(display_data),
             year_null_data
         )
 
@@ -227,7 +235,7 @@ class DataDictionaryGenerator:
             csv_summary.pop("Total Rows", None)
             csv_data.append(csv_summary)
 
-        df = pl.DataFrame(csv_data)
+        df = _summary_frame(csv_data)
         df.write_csv(output_path)
 
     def _write_json_from_cache(self, output_path: Path) -> None:
@@ -264,7 +272,7 @@ class DataDictionaryGenerator:
             display_summary.pop("Total Rows", None)
             display_data.append(display_summary)
 
-        df = pl.DataFrame(display_data)
+        df = _summary_frame(display_data)
         html_content = self._generate_enhanced_html_content(df, self._cached_year_analysis)
 
         with open(output_path, 'w', encoding='utf-8') as f:
@@ -351,7 +359,7 @@ class DataDictionaryGenerator:
             try:
                 null_count = basic_stats[f"{col}__null_count"][0]
                 non_null_count = basic_stats[f"{col}__non_null_count"][0]
-                null_pct = (null_count / self.total_rows * 100)
+                null_pct = null_count / self.total_rows * 100 if self.total_rows else 0.0
 
                 summary = {
                     "Column Name": col,
@@ -472,7 +480,7 @@ class DataDictionaryGenerator:
                 # Process individual column
                 null_count = self.full_data.select(pl.col(col).is_null().sum()).collect().item()
                 non_null_count = self.total_rows - null_count
-                null_pct = (null_count / self.total_rows * 100)
+                null_pct = null_count / self.total_rows * 100 if self.total_rows else 0.0
 
                 missing_years = year_analysis.get(col, [])
                 present_years = [y for y in self.years if y not in missing_years]
@@ -569,6 +577,9 @@ class DataDictionaryGenerator:
             Dict mapping column names to lists of years where the column is all null.
         """
         year_analysis = {}
+
+        if "OPERYR" not in self.columns:
+            return {}
 
         # Process in batches for efficiency
         for i in range(0, len(self.columns), self.batch_size):
