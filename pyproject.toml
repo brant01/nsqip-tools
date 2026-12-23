@@ -53,9 +53,9 @@ config = [
 "Bug Tracker" = "https://github.com/brant01/nsqip-tools/issues"
 "Source Code" = "https://github.com/brant01/nsqip-tools"
 
-# The user guides are ACS documents; keep them out of the published package
+# documents/ holds ACS user guides, which are not ours to redistribute
 [tool.hatch.build.targets.sdist]
-exclude = ["/documents"]
+exclude = ["/.claude", "/CLAUDE.md", "/documents", "/scripts"]
 
 [tool.ruff]
 line-length = 88

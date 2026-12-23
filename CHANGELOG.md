@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.0] - Unreleased
+## [0.5.0] - 2026-12-22
 
 Results can change from 0.4.0. Rebuild parquet datasets to get the build fixes;
 the analysis and query fixes also apply to existing datasets.

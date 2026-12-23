@@ -31,33 +31,33 @@ def build_parquet_dataset(
     apply_transforms: bool = True,
 ) -> dict[str, Path]:
     """Build an NSQIP parquet dataset from text files with standard transformations.
-    
+
     This function performs the complete pipeline of ingesting NSQIP text files,
     applying standard transformations, and optionally generating a data dictionary.
     All original data is preserved - transformations only add new columns.
-    
+
     Args:
         data_dir: Directory containing NSQIP text files (tab-delimited).
-        output_dir: Directory for output files. If None, creates a parquet subdirectory 
+        output_dir: Directory for output files. If None, creates a parquet subdirectory
                    within data_dir (e.g., data_dir/adult_nsqip_parquet/).
-        dataset_type: Type of NSQIP data ("adult" or "pediatric"). If None, 
+        dataset_type: Type of NSQIP data ("adult" or "pediatric"). If None,
                      auto-detects based on file names.
         generate_dictionary: Whether to generate a data dictionary.
         memory_limit: Memory limit for operations (e.g., "4GB", "8GB"). If None,
                      automatically determined based on available system memory.
         verify_case_counts: Whether to verify case counts match expected values.
         apply_transforms: Whether to apply standard transformations.
-        
+
     Returns:
         Dictionary with paths to generated files:
             - "parquet_dir": Path to the parquet directory
             - "dictionary": Path to data dictionary (if generated)
             - "log": Path to the log file
-            
+
     Raises:
         ValueError: If dataset_type is not supported or no text files found.
         RuntimeError: If building the dataset fails.
-        
+
     Example:
         >>> # Auto-detects dataset type from filenames and creates subdirectory
         >>> result = build_parquet_dataset(
@@ -65,7 +65,7 @@ def build_parquet_dataset(
         ...     generate_dictionary=True
         ... )
         >>> print(f"Dataset created at: {result['parquet_dir']}")
-        
+
         >>> # Or specify explicitly
         >>> result = build_parquet_dataset(
         ...     data_dir="/path/to/nsqip/data",
@@ -177,19 +177,12 @@ def build_parquet_dataset(
 
 def _verify_case_counts(parquet_dir: Path, dataset_type: str) -> None:
     """Verify case counts match expected values from constants.
-    
+
     Args:
         parquet_dir: Path to parquet directory
         dataset_type: Type of dataset being verified
     """
-    import json
-
     import polars as pl
-
-    # Read metadata
-    metadata_path = parquet_dir / "metadata.json"
-    with open(metadata_path) as f:
-        metadata = json.load(f)
 
     # Get expected counts
     expected_counts = EXPECTED_CASE_COUNTS.get(dataset_type, {})
@@ -246,13 +239,13 @@ def _verify_case_counts(parquet_dir: Path, dataset_type: str) -> None:
 
 def _detect_dataset_type(data_dir: Path) -> str:
     """Auto-detect dataset type based on file names.
-    
+
     Args:
         data_dir: Directory containing NSQIP text files
-        
+
     Returns:
         Detected dataset type ("adult" or "pediatric")
-        
+
     Raises:
         ValueError: If dataset type cannot be determined
     """
@@ -283,12 +276,12 @@ def _detect_dataset_type(data_dir: Path) -> str:
 
 def _generate_data_dictionary(parquet_dir: Path, output_dir: Path, dataset_type: str) -> Path:
     """Generate data dictionary from parquet files.
-    
+
     Args:
         parquet_dir: Path to parquet directory
         output_dir: Directory for output files
         dataset_type: Type of dataset
-        
+
     Returns:
         Path to generated data dictionary
     """

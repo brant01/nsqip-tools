@@ -6,10 +6,10 @@ from pathlib import Path
 
 def get_data_directory() -> Path | None:
     """Get the NSQIP data directory from environment variables.
-    
+
     Returns:
         Path to NSQIP data directory, or None if not configured.
-    
+
     Environment Variables:
         NSQIP_DATA_DIR: Path to directory containing NSQIP .txt files
     """
@@ -45,10 +45,10 @@ def get_memory_limit() -> str:
 
 def validate_data_directory(data_dir: Path) -> bool:
     """Validate that a directory contains NSQIP data files.
-    
+
     Args:
         data_dir: Directory to validate
-        
+
     Returns:
         True if directory contains NSQIP files
     """

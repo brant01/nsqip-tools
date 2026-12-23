@@ -21,7 +21,6 @@ src/nsqip_tools/
 └── _internal/
     ├── ingest.py        # Text → Parquet conversion
     ├── transform.py     # Data transformations (age, CPT arrays, etc.)
-    ├── inspect.py       # File inspection utilities
     └── memory_utils.py  # System memory detection
 ```
 
@@ -49,7 +48,8 @@ uv build
 
 ### Important Variables
 - `STRING_VARIABLES` in `constants.py` - columns that must stay as strings (codes, IDs)
-- `CPT_COLUMNS`, `DIAGNOSIS_COLUMNS` - clinical code columns
+- `CPT_COLUMNS`, `DIAGNOSIS_COLUMNS` - codes for the index operation
+- `SUBSEQUENT_EVENT_CODE_COLUMNS` - readmission/reoperation codes (strings, not in `ALL_DIAGNOSIS_CODES`)
 - Derived: `AGE_AS_INT`, `AGE_IS_90_PLUS`, `ALL_CPT_CODES`, `ALL_DIAGNOSIS_CODES`
 
 ### Analysis Module
@@ -57,6 +57,9 @@ uv build
 - Use `FrameType = TypeVar('FrameType', pl.DataFrame, pl.LazyFrame)` to preserve input type
 - All functions auto-detect adult vs pediatric datasets
 - `create_outcome_summary()` requires a DataFrame (not LazyFrame)
+- Occurrence fields are text (`"No Complication"` vs a label that changes between years); never compare with 1/0
+- `SERIOUS_MORBIDITY` follows the ACS risk calculator; `RENAINSF` is blank in 2021 and redefined from 2022
+- Elective status: `CASETYPE` (2021+), `ELECTSURG` (2011-2020), `EMERGNCY` (before 2011)
 - `export_for_stats()` writes CSV and Parquet files for statistical software
 
 ### Environment Configuration

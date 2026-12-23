@@ -6,7 +6,7 @@ import psutil
 
 def get_available_memory() -> int:
     """Get available system memory in bytes.
-    
+
     Returns:
         Available memory in bytes.
     """
@@ -15,7 +15,7 @@ def get_available_memory() -> int:
 
 def get_total_memory() -> int:
     """Get total system memory in bytes.
-    
+
     Returns:
         Total memory in bytes.
     """
@@ -24,10 +24,10 @@ def get_total_memory() -> int:
 
 def format_bytes(num_bytes: int) -> str:
     """Format bytes into human-readable string.
-    
+
     Args:
         num_bytes: Number of bytes.
-        
+
     Returns:
         Formatted string (e.g., "4.5GB", "512MB").
     """
@@ -41,22 +41,19 @@ def format_bytes(num_bytes: int) -> str:
 
 def get_recommended_memory_limit(conservative: bool = True) -> str:
     """Get recommended memory limit for data processing based on available RAM.
-    
+
     This provides a soft limit for operations to ensure the system remains
     responsive while processing large datasets.
-    
+
     Args:
         conservative: If True, use more conservative memory allocation.
                      Recommended for systems running other applications.
-    
+
     Returns:
         Memory limit string (e.g., "4GB").
     """
     total_memory = get_total_memory()
     available_memory = get_available_memory()
-
-    # Use the lesser of total or available memory as base
-    base_memory = min(total_memory, available_memory)
 
     if conservative:
         # Use 50% of available memory or 60% of total, whichever is less
@@ -86,14 +83,14 @@ def get_recommended_memory_limit(conservative: bool = True) -> str:
 
 def get_memory_info() -> dict:
     """Get detailed memory information.
-    
+
     Returns:
         Dictionary with memory information including:
         - total: Total system memory
         - available: Currently available memory
         - used: Currently used memory
         - percent: Percentage of memory used
-        - recommended_limit: Recommended DuckDB memory limit
+        - recommended_limit: Recommended memory limit
     """
     mem = psutil.virtual_memory()
 

@@ -30,7 +30,7 @@ _SCHEMA_BATCH_SIZE = 25
 
 def apply_transformations(parquet_dir: Path, dataset_type: str, memory_limit: str) -> None:
     """Apply all standard transformations to parquet files.
-    
+
     Args:
         parquet_dir: Directory containing parquet files
         dataset_type: Type of dataset ("adult" or "pediatric")
@@ -153,10 +153,10 @@ def _blank_to_null(col: str) -> pl.Expr:
 
 def validate_schema_consistency(parquet_files: list[Path]) -> bool:
     """Validate that all parquet files have consistent schemas after transformation.
-    
+
     Args:
         parquet_files: List of parquet files to validate
-        
+
     Returns:
         True if schemas are consistent, False otherwise
     """
@@ -236,10 +236,10 @@ def convert_numeric_columns(
 
 def process_age_columns(df: pl.DataFrame) -> pl.DataFrame:
     """Process age columns to add integer age and 90+ indicator.
-    
+
     Args:
         df: Input DataFrame
-        
+
     Returns:
         DataFrame with age columns added
     """
@@ -263,10 +263,10 @@ def process_age_columns(df: pl.DataFrame) -> pl.DataFrame:
 
 def create_cpt_array(df: pl.DataFrame) -> pl.DataFrame:
     """Create array of all CPT codes from individual CPT columns.
-    
+
     Args:
         df: Input DataFrame
-        
+
     Returns:
         DataFrame with CPT array column added
     """
@@ -290,10 +290,10 @@ def create_cpt_array(df: pl.DataFrame) -> pl.DataFrame:
 
 def create_diagnosis_array(df: pl.DataFrame) -> pl.DataFrame:
     """Create array of all diagnosis codes from individual diagnosis columns.
-    
+
     Args:
         df: Input DataFrame
-        
+
     Returns:
         DataFrame with diagnosis array column added
     """
@@ -317,10 +317,10 @@ def create_diagnosis_array(df: pl.DataFrame) -> pl.DataFrame:
 
 def split_comma_separated_columns(df: pl.DataFrame) -> pl.DataFrame:
     """Split comma-separated columns into arrays.
-    
+
     Args:
         df: Input DataFrame
-        
+
     Returns:
         DataFrame with comma-separated columns converted to arrays
     """
@@ -340,10 +340,10 @@ def split_comma_separated_columns(df: pl.DataFrame) -> pl.DataFrame:
 
 def combine_race_columns(df: pl.DataFrame) -> pl.DataFrame:
     """Combine RACE and RACE_NEW columns into RACE_COMBINED.
-    
+
     Args:
         df: Input DataFrame
-        
+
     Returns:
         DataFrame with combined race column
     """

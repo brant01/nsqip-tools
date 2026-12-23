@@ -65,7 +65,7 @@ class TestAdultNSQIP:
         """Test that all expected years are present (2006-2022)."""
         df = (adult_nsqip_query.lazy_frame
               .group_by("OPERYR")
-              .agg(pl.count())
+              .agg(pl.len())
               .sort("OPERYR")
               .collect())
 
@@ -242,7 +242,7 @@ class TestPediatricNSQIP:
         """Test that expected years are present (2012-2023)."""
         df = (pediatric_nsqip_query.lazy_frame
               .group_by("OPERYR")
-              .agg(pl.count())
+              .agg(pl.len())
               .sort("OPERYR")
               .collect())
 
@@ -344,7 +344,7 @@ class TestMemoryEfficiency:
         lazy_query = (query.lazy_frame
                      .filter(pl.col("OPERYR").is_in(["2020", "2021", "2022"]))
                      .group_by("OPERYR")
-                     .agg(pl.count()))
+                     .agg(pl.len()))
 
         # This should not load the full dataset
         result = lazy_query.collect()
@@ -355,10 +355,10 @@ class TestMemoryEfficiency:
         # Get aggregate stats without loading full data
         result = (adult_nsqip_query.lazy_frame
                  .select([
-                     pl.count().alias("total_cases"),
+                     pl.len().alias("total_cases"),
                      pl.col("OPERYR").n_unique().alias("unique_years")
                  ])
-                 .collect(streaming=True))
+                 .collect(engine="streaming"))
 
         stats = result.row(0, named=True)
         assert stats["total_cases"] > 0
@@ -400,7 +400,7 @@ class TestRealWorldQueries:
                  .lazy_frame
                  .filter(pl.col("AGE_AS_INT") >= 65)
                  .select([
-                     pl.count().alias("total_cases"),
+                     pl.len().alias("total_cases"),
                      pl.col("AGE_AS_INT").mean().alias("mean_age")
                  ])
                  .collect())

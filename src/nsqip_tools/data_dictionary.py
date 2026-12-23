@@ -19,17 +19,17 @@ def generate_data_dictionary(
     batch_size: int = 50
 ) -> None:
     """Generate data dictionary for NSQIP parquet dataset.
-    
+
     Args:
         parquet_dir: Path to directory containing parquet files
         output_format: Format to generate ('csv', 'json', 'html', or 'all')
         output_dir: Directory to save output files (defaults to parquet_dir)
         batch_size: Number of columns to process at once (for memory management)
-        
+
     Examples:
         >>> # Generate all formats
         >>> generate_data_dictionary("path/to/parquet/dataset")
-        
+
         >>> # Generate only CSV
         >>> generate_data_dictionary("path/to/parquet/dataset", output_format="csv")
     """
@@ -65,7 +65,7 @@ def _summary_frame(rows: list[dict[str, Any]]) -> pl.DataFrame:
 
 class DataDictionaryGenerator:
     """Generate data dictionaries for NSQIP parquet datasets.
-    
+
     This class analyzes an NSQIP parquet dataset and generates comprehensive
     data dictionaries in multiple formats with enhanced statistics and year analysis.
     """
@@ -572,7 +572,7 @@ class DataDictionaryGenerator:
 
     def _generate_year_null_analysis(self) -> dict[str, list[str]]:
         """Generate analysis of which years have all nulls for each variable.
-        
+
         Returns:
             Dict mapping column names to lists of years where the column is all null.
         """
@@ -648,12 +648,12 @@ class DataDictionaryGenerator:
                 function showTab(tabName) {
                     var tabs = document.getElementsByClassName('tab-content');
                     var buttons = document.getElementsByClassName('tab-button');
-                    
+
                     for (var i = 0; i < tabs.length; i++) {
                         tabs[i].classList.remove('active');
                         buttons[i].classList.remove('active');
                     }
-                    
+
                     document.getElementById(tabName).classList.add('active');
                     document.getElementById(tabName + '-btn').classList.add('active');
                 }

@@ -15,12 +15,12 @@ def create_parquet_from_text(
 ) -> Path:
     """
     Create parquet files from a directory of TXT files with tab-separated data.
-    
+
     Args:
         text_file_dir: Directory containing NSQIP text files
         output_dir: Directory for output files. Defaults to text_file_dir
         dataset_type: Type of dataset ("adult" or "pediatric")
-        
+
     Returns:
         Path to the parquet directory
 
@@ -116,7 +116,7 @@ def create_parquet_from_text(
 
 def read_clean_csv(file_path: Path) -> pl.DataFrame:
     """
-    Reads a TXT file and standardizes column names to uppercase. 
+    Reads a TXT file and standardizes column names to uppercase.
     Forces all columns to be read as strings to avoid type inference errors.
 
     Args:

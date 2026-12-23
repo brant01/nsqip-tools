@@ -63,7 +63,7 @@ def validate_year_coverage(data_path):
         year_counts = (
             query.lazy_frame
             .group_by("OPERYR")
-            .agg(pl.count().alias("cases"))
+            .agg(pl.len().alias("cases"))
             .sort("OPERYR")
             .collect()
         )
@@ -279,9 +279,9 @@ def validate_memory_efficiency(data_path):
         # Test streaming collection
         print("\nTesting streaming collection:")
         result = lazy_query.select([
-            pl.count().alias("total_cases"),
+            pl.len().alias("total_cases"),
             pl.col("AGE_AS_INT").mean().alias("mean_age")
-        ]).collect(streaming=True)
+        ]).collect(engine="streaming")
 
         stats = result.row(0, named=True)
         print(f"✓ Streaming collection successful: {stats['total_cases']:,} cases, mean age {stats['mean_age']:.1f}")
